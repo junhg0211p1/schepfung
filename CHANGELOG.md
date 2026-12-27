@@ -2,6 +2,11 @@
 
 ## Core 1.0 설계 — 미출시
 
+- 부트스트랩에서 `if … then`, `while … do`, 빈 조건문·반복문 본문을 지원하고 모호한 중첩 `else`를 거부한다. 기존 타입 분기 `match getType(...)`에는 식·빈 `then` 분기와 `otherwise`를 추가했다. 이전 소스로 계속 셀프호스팅할 수 있도록 기존 표현식 분기 표기는 이 단계에서 계속 받는다.
+- 바이트 읽기 결과를 `handle`로 처리하면 정상 바이트와 EOF를 담는 값이 남는다. 이 값은 널 비교와 타입 분기에 사용할 수 있다. [읽기 결점 처리 복사 예제](examples/core1/copy-handle.schepf)
+
+- `schc SOURCE.schepf`로 `a.out`을 만들고 `--emit-llvm`으로 `a.ll`을 쓰는 네이티브 컴파일러의 명령행 옵션을 추가했다. `-o`와 `--output`으로 출력 경로를 바꿀 수 있다. [현재 실행 안내](README.md#현재-컴파일러-실행)
+
 - Core 1.0을 현재 표준 문서의 기준으로 정리했다. 이전 Core 표준 본문은 현재 문서에서 제거하고, 과거 변경 이력의 명세 링크는 Core 0.25.2 태그에 연결했다. [Core 1.0 표준](docs/core/1.0.md)
 - 실행 시 인수 조회, 진입 파일 기준 모듈 경로, 모듈 복사와 초기화, 이름 있는 생성자와 필드 초기화 규칙을 명시했다. [실행](docs/design/execution.md#프로세스-명령행-인수) · [모듈](docs/design/modules.md#가져오기-대상의-정적-해석) · [클래스 생성](docs/design/objects.md#클래스-타입-호출과-생성-함수)
 - 값과 결점의 공존, 결점 검사에 쓰는 `handle`, 널 병합과 타입 분기, 값 있는 제어 이동과 스코프 정리를 정리했다. [결점 처리](docs/design/execution.md#결점이-있는-결과에-대한-사후-처리) · [구문](docs/design/syntax.md)

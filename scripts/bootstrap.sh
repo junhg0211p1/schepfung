@@ -81,12 +81,12 @@ git show core-0.16:bootstrap/schc.ll > "$build/core0_16.ll"
 clang -O0 -Wno-override-module "$build/core0_16.ll" -o "$build/schc-core0_16"
 
 # Since Core 0.15 the current source uses the new match syntax.
-clang -O0 -Wno-override-module bootstrap/schc.ll -o "$build/schc-current-seed"
+clang -O0 -Wno-override-module bootstrap/schc.ll "$root/runtime/compiler_driver.c" -o "$build/schc-current-seed"
 "$build/schc-current-seed" < bootstrap/schc.schepf > "$build/schc1.ll"
 # LLVM optimization keeps the recursive compiler within the default stack.
-clang -O1 -Wno-override-module "$build/schc1.ll" -o "$build/schc1"
+clang -O1 -Wno-override-module "$build/schc1.ll" "$root/runtime/compiler_driver.c" -o "$build/schc1"
 "$build/schc1" < bootstrap/schc.schepf > "$build/schc2.ll"
 cmp "$build/schc1.ll" "$build/schc2.ll"
-clang -O1 -Wno-override-module "$build/schc2.ll" -o "$build/schc"
+clang -O1 -Wno-override-module "$build/schc2.ll" "$root/runtime/compiler_driver.c" -o "$build/schc"
 "$build/schc" < bootstrap/schc.schepf > "$build/schc3.ll"
 cmp "$build/schc2.ll" "$build/schc3.ll"

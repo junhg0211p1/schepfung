@@ -22,7 +22,7 @@ trap 'exit 143' TERM
 compiler="$root/build/schc"
 if [ ! -f "$compiler" ] || [ ! -x "$compiler" ]; then
     compiler="$out/schc"
-    clang -O0 -Wno-override-module "$root/bootstrap/schc.ll" -o "$compiler"
+    clang -O0 -Wno-override-module "$root/bootstrap/schc.ll" "$root/runtime/compiler_driver.c" -o "$compiler"
 fi
 
 "$compiler" < "$source_file" > "$out/program.raw.ll"

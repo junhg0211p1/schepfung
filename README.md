@@ -21,10 +21,26 @@
 
 ## 현재 컴파일러 실행
 
-저장소의 부트스트랩 컴파일러는 Core 0.25.2를 구현한다. Core 1.0의 구현과
-전체 적합성 검증은 진행 전이다. 아래 예제는 이 부트스트랩 컴파일러로
-표준 입력을 표준 출력에 복사한다. 성공 시 종료 상태는 0이고 읽기 또는
-쓰기 실패 시 1이다.
+저장소의 부트스트랩 컴파일러는 Core 0.25.2 언어 기능을 구현한다.
+Core 1.0의 제어 흐름 문법을 단계적으로 구현하고 있으며, 전체 적합성 검증은 아직 남아 있다. 네이티브 컴파일러 [`schc.schepf`](bootstrap/schc.schepf)는 소스 파일을
+인수로 받는다. 새 체크아웃에서는 LLVM 시드와 컴파일러 런타임을
+링크해 실행 파일을 만든다.
+
+```sh
+mkdir -p build
+clang -O0 -Wno-override-module bootstrap/schc.ll "$PWD/runtime/compiler_driver.c" -o build/schc
+build/schc examples/core0_25_2.schepf
+build/schc --emit-llvm examples/core0_25_2.schepf
+build/schc --emit-llvm -o copy.ll examples/core0_25_2.schepf
+```
+
+기본 출력은 작업 디렉터리의 실행 파일 `a.out`이며,
+`--emit-llvm`의 기본 출력은 텍스트 LLVM IR `a.ll`이다.
+`-o FILE` 또는 `--output FILE`로 출력 경로를 바꿀 수 있다.
+`build/`가 `PATH`에 있으면 `schc`로 호출할 수 있다.
+
+이 예제는 표준 입력을 표준 출력에 복사한다. 성공 시 종료 상태는 0이고
+읽기 또는 쓰기 실패 시 1이다.
 
 64비트 POSIX 환경에서 Clang이 있으면 [run.sh](scripts/run.sh)로 소스를 컴파일하고 바로 실행할 수 있다.
 `build/schc`가 있으면 재사용하고, 없으면 저장소의 LLVM IR에서 컴파일러를 임시로 빌드한다.
@@ -47,7 +63,7 @@ printf 'Hello, Schepfung!\n' | ./scripts/run.sh examples/core0_25_2.schepf
 
 ```sh
 mkdir -p build &&
-clang -O0 -Wno-override-module bootstrap/schc.ll -o build/schc &&
+clang -O0 -Wno-override-module bootstrap/schc.ll "$PWD/runtime/compiler_driver.c" -o build/schc &&
 ./scripts/emit-llvm.sh examples/core0_25_2.schepf > build/example.ll &&
 clang -Wno-override-module build/example.ll runtime/file.c -o build/example &&
 printf 'Hello, Schepfung!\n' | build/example

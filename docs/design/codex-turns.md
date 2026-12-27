@@ -22048,3 +22048,74 @@ Core 0 명세 본문을 현재 문서에서 걷어내고 태그로 연결되는 
 커밋하고 작업트리가 깨끗한지 확인했다.
 
 </details>
+
+<a id="turn-core1-compiler-roadmap"></a>
+
+<details>
+<summary>163. Core 1 컴파일러 구현 순서 제안</summary>
+
+**사용자 발화** · 그러면... 컴파일러는 어떻게 만들면 될까?
+
+**최종 응답 요지** · 기존 Schepfung 부트스트랩과 LLVM 백엔드를
+유지하며 현재 컴파일러로 빌드되는 중간 세대를 사용하고, 파일
+복사에 필요한 타입 및 결점 처리부터 기준 프로그램 단위로 확장하는
+구현 순서를 제안했다. 컴파일러 구현을 시작하거나 새 표준 결정을
+확정하지 않았다.
+
+</details>
+
+<a id="turn-file-compiler-driver"></a>
+
+<details>
+<summary>164. Core 1 파일 기반 컴파일 명령 구현</summary>
+
+**사용자 발화 요지** · Core 1 구현을 시작하고 `schc SOURCE`는
+`a.out`, `--emit-llvm`은 `a.ll`을 만들며 `--output` 또는
+`-o`로 출력 경로를 지정할 수 있게 요청했다.
+
+**최종 응답 요지** · 기존 부트스트랩을 이용하는 파일 기반
+드라이버를 구현하고 실행 파일, LLVM IR, 출력 경로, 실패했을 때의
+출력 보존을 검증했다. 이 단계의 지원 범위가 명령행 드라이버임을 밝혔다.
+
+</details>
+
+<a id="turn-native-compiler-driver"></a>
+
+<details>
+<summary>165. schc.schepf 자체의 파일 컴파일 진입점</summary>
+
+**사용자 발화 요지** · 별도 schc 스크립트를 만드는 대신
+schc.schepf를 빌드한 컴파일러가 직접 파일 컴파일 옵션을 처리하도록
+정정했다.
+
+**최종 응답 요지** · Schepfung 소스에서 옵션을 해석하고 호스트
+런타임을 호출하게 변경했다. 별도 스크립트를 제거하고 새 LLVM
+시드로 파일 출력과 기존 셀프호스팅을 검증했다.
+
+</details>
+
+<a id="turn-core1-control-flow-implementation"></a>
+
+<details>
+<summary>166. Core 1 제어 흐름 구문의 초기 구현</summary>
+
+**사용자 발화** · 좋아. 이제 Core 1 차근차근 구현해주세여
+
+**최종 응답 요지** · 조건문·반복문과 기존 타입 매치의 Core 1
+구문을 구현했다. 시드를 갱신하고 새 구문과 호환성 검증 결과를
+알렸다. 일반 값 match 및 for는 후속 구현 범위다.
+
+</details>
+
+<a id="turn-core1-read-handle-implementation"></a>
+
+<details>
+<summary>167. Core 1 바이트 읽기 결점 처리 구현 계속</summary>
+
+**사용자 발화** · 이어
+
+**최종 응답 요지** · 바이트 읽기의 handle과 성공값의 널 비교 및
+타입 분기를 구현하고 복사 예제로 검증했다. 제어 흐름 구문 변경과
+함께 LLVM 시드를 갱신하고, Core 1의 남은 범위를 명시했다.
+
+</details>

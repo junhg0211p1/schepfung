@@ -1,0 +1,18 @@
+let copy = function(input: &Readable, output: &Writable): Null {
+    while true {
+        let next = input.readByte() handle (_: ReadError) quit 7;
+        match getType(next) {
+            Byte then output.writeByte(next) handle (_: WriteError) quit 8,
+            Null then return null,
+        };
+    };
+};
+
+scope {
+    let input = File::open("input.bin") handle quit 1;
+    let output = File::openWrite("output.bin") handle quit 1;
+    copy(&input, &output);
+} handle quit 1;
+
+copy(io::stdin(), io::stdout());
+quit;

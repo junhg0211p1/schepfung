@@ -1,9 +1,19 @@
 # Schepfung 부트스트랩 컴파일러
 
 [schc.schepf](schc.schepf)는 Schepfung으로 작성한 단일 파일 컴파일러다.
-표준 입력에서 소스를 읽고 토큰화, 구문 분석, 타입 검사, LLVM IR 생성을 수행한다.
-진단은 표준 오류에 쓰고 종료 상태 1을 반환한다. 컴파일 검사가 끝난 뒤 LLVM IR을 표준 출력에 쓴다.
-이 직접 출력은 LLVM 최적화 전 IR이며 셀프호스팅 비교에 사용한다.
+소스를 토큰화하고 구문 분석과 타입 검사를 거쳐 LLVM IR을 생성한다.
+컴파일 진단은 표준 오류에 쓰며 오류가 있으면 종료 상태 1을 반환한다.
+인수 없이 실행하면 표준 입력에서 소스를 읽고, 성공 시 최적화 전
+LLVM IR을 표준 출력에 쓴다. 셀프호스팅 비교에는 이 모드를 사용한다.
+
+## 파일을 받아 컴파일하기
+
+`schc.schepf`를 빌드한 바이너리는 `build/schc SOURCE.schepf`로
+`a.out`을 만든다. `--emit-llvm`은 `a.ll`에 텍스트 IR을 쓰며
+`-o`와 `--output`으로 출력 경로를 바꿀 수 있다. 옵션 해석은
+Schepfung 컴파일러에서 수행하고, [호스트 런타임](../runtime/compiler_driver.c)이
+파일 연결과 Clang 실행을 담당한다. 인수가 없는 호출은 기존
+표준 입력·표준 출력 모드로 동작한다.
 
 ## 최적화된 LLVM IR 출력
 
@@ -21,7 +31,7 @@
 
 ```sh
 mkdir -p build &&
-clang -O0 -Wno-override-module bootstrap/schc.ll -o build/schc
+clang -O0 -Wno-override-module bootstrap/schc.ll "$PWD/runtime/compiler_driver.c" -o build/schc
 ```
 
 태그별로 해당 버전의 컴파일러 소스와 `schc.ll`을 함께 관리한다. Core 0.14까지의 소스 이름은 `schc.sch`다.

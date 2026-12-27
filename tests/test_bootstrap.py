@@ -25,11 +25,195 @@ class BootstrapTests(unittest.TestCase):
     def link(self, ir, executable):
         self.run_checked("clang", "-O0", "-Wno-override-module", ir, "-o", executable)
 
+    def link_bootstrap(self, executable):
+        self.run_checked(
+            "clang", "-O0", "-Wno-override-module", ROOT / "bootstrap" / "schc.ll",
+            ROOT / "runtime" / "compiler_driver.c", "-o", executable,
+        )
+
+    def test_schc_driver_outputs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "hello world.schepf"
+            source.write_text("print(42);\n")
+
+            def compile_file(*args):
+                return subprocess.run(
+                    [compiler, *args], cwd=directory, capture_output=True,
+                    timeout=30, check=False,
+                )
+
+            executable = directory / "a.out"
+            for options, path in (
+                ((), executable),
+                (("--output", "named program"), directory / "named program"),
+            ):
+                result = compile_file(*options, source.name)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(self.run_checked(path), b"42\n")
+
+            for options, path in (
+                ((), directory / "a.ll"),
+                (("-o", "named ir.ll"), directory / "named ir.ll"),
+            ):
+                result = compile_file("--emit-llvm", *options, source.name)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual(result.stdout, b"")
+                self.assertIn(b"@main(", path.read_bytes())
+            self.assertEqual(
+                (directory / "a.ll").read_bytes(), (directory / "named ir.ll").read_bytes(),
+            )
+
+            broken = directory / "broken.schepf"
+            broken.write_text("print(42)\n")
+            result = compile_file(broken.name)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.run_checked(executable), b"42\n")
+
+            result = compile_file("-o", source.name, source.name)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(source.read_text(), "print(42);\n")
+
+    def test_core1_control_flow_bodies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = b"""
+                hold remaining = 3;
+                while remaining > 0 do remaining = remaining - 1;
+                print(remaining);
+                let Counter = record { value: Integer32; };
+                let step = function(counter: &*Counter): Boolean {
+                    (*counter).value = (*counter).value + 1;
+                    return (*counter).value < 3;
+                };
+                hold counter: *Counter = Counter { value: 0 };
+                if step(&counter) then;
+                if step(&counter);
+                while step(&counter) do;
+                while false;
+                print(counter.value);
+
+                print(if false then 0 else 17);
+                print(if true then (if false then 18) else 19);
+                print(if true then (if false then 20 else 21));
+                print(if false then if true then 22);
+
+                let Present = record { value: Integer32; };
+                let Absent = record { reserved: Integer32; };
+                let Choice = Present | Absent;
+                let make = function(flag: Boolean): Choice {
+                    if flag { return Present { value: 23 }; };
+                    return Absent { reserved: 0 };
+                };
+                print(match getType(let choice = make(true)) {
+                    Present then choice.value,
+                    otherwise 24,
+                });
+                print(match getType(let choice = make(false)) {
+                    Present then { yield choice.value; },
+                    otherwise 25,
+                });
+                print(match getType(let choice = make(true)) {
+                    Present then,
+                    otherwise 26,
+                });
+                print(match getType(let choice = make(false)) {
+                    Present { yield choice.value; },
+                    otherwise,
+                });
+                print(compile match getType(let choice = make(false)) {
+                    Present then choice.value,
+                    otherwise 27,
+                });
+            """
+            ir = directory / "flow.ll"
+            ir.write_bytes(self.run_checked(compiler, input=source))
+            program = directory / "flow"
+            self.link(ir, program)
+            self.assertEqual(self.run_checked(program), b"0\n3\n17\nnull\n21\nnull\n23\n25\nnull\nnull\n27\n")
+
+            union = b"""
+                let Present = record { value: Integer32; };
+                let Absent = record { reserved: Integer32; };
+                let Choice = Present | Absent;
+                let choice: Choice = Present { value: 1 };
+            """
+            for invalid in (
+                b"if true then if false then 1 else 2;",
+                b"if true then if false then 1\nelse 2;",
+                union + b"match getType(choice) { Present, otherwise, };",
+                union + b"match getType(choice) { Present then 1, otherwise then 2, };",
+                union + b"match getType(choice) { otherwise 2, Present then 1, };",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertIn(b"error:", result.stderr)
+
+    def test_core1_copy_handles_read_errors_without_matching_defects(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            program = directory / "copy"
+            self.run_checked(compiler, "-o", program, ROOT / "examples/core1/copy-handle.schepf")
+            file_bytes = b"\x00\xffAB"
+            pipe_bytes = b"\xff\x00CD"
+            (directory / "input.bin").write_bytes(file_bytes)
+            copied = subprocess.run(
+                [program], cwd=directory, input=pipe_bytes, capture_output=True, timeout=30,
+            )
+            self.assertEqual((copied.returncode, copied.stdout, copied.stderr), (0, pipe_bytes, b""))
+            self.assertEqual((directory / "output.bin").read_bytes(), file_bytes)
+
+            with (directory / "bad-input").open("wb") as bad_input:
+                failed = subprocess.run(
+                    [program], cwd=directory, stdin=bad_input, capture_output=True, timeout=30,
+                )
+                self.assertEqual((failed.returncode, failed.stdout, failed.stderr), (7, b"", b""))
+
+            with (directory / "input.bin").open("rb") as bad_output:
+                failed = subprocess.run(
+                    [program], cwd=directory, input=pipe_bytes, stdout=bad_output,
+                    stderr=subprocess.PIPE, timeout=30,
+                )
+                self.assertEqual((failed.returncode, failed.stderr), (8, b""))
+            self.assertEqual((directory / "input.bin").read_bytes(), file_bytes)
+
+            source = directory / "recover.schepf"
+            source.write_text("""
+                let value = io::stdin().readByte() handle (_: ReadError) {
+                    let fallback: Byte = 65;
+                    yield fallback;
+                };
+                if value == null { quit; };
+                if null !== value {
+                    match getType(value) {
+                        Byte then io::stdout().writeByte(value) handle quit 8,
+                        Null then,
+                    };
+                };
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            eof = subprocess.run([program], input=b"", capture_output=True, timeout=30)
+            self.assertEqual((eof.returncode, eof.stdout, eof.stderr), (0, b"", b""))
+            with (directory / "bad-input").open("wb") as bad_input:
+                recovered = subprocess.run(
+                    [program], stdin=bad_input, capture_output=True, timeout=30,
+                )
+                self.assertEqual((recovered.returncode, recovered.stdout, recovered.stderr), (0, b"A", b""))
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             compiler = directory / "schc"
-            self.link(ROOT / "bootstrap" / "schc.ll", compiler)
+            self.link_bootstrap(compiler)
             first = directory / "첫 파일"
             second = directory / "second"
             first.write_bytes(b"ZA")
@@ -119,7 +303,7 @@ scope {{
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             compiler = directory / "schc"
-            self.link(ROOT / "bootstrap" / "schc.ll", compiler)
+            self.link_bootstrap(compiler)
             first = directory / "first"
             second = directory / "second"
             first.write_bytes(b"A")
@@ -208,7 +392,7 @@ scope {{
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             compiler = directory / "schc"
-            self.link(ROOT / "bootstrap" / "schc.ll", compiler)
+            self.link_bootstrap(compiler)
             input_file = directory / "input"
             input_file.write_bytes(b"Z")
             source = f"""
@@ -356,7 +540,7 @@ define i32 @main() {{
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             compiler = directory / "schc"
-            self.link(ROOT / "bootstrap" / "schc.ll", compiler)
+            self.link_bootstrap(compiler)
             source_file = directory / "source"
             destination = directory / "destination"
             source_file.write_bytes(b"\xff")
@@ -458,7 +642,7 @@ written handle (_: WriteError) { print(77); };
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             compiler = directory / "schc"
-            self.link(ROOT / "bootstrap" / "schc.ll", compiler)
+            self.link_bootstrap(compiler)
             input_file = directory / "input"
             output_file = directory / "output"
             file_bytes = bytes(reversed(range(256)))
@@ -553,7 +737,7 @@ let relay = function(output: &Writable, byte: Byte): Null ! WriteError {
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             compiler = directory / "schc"
-            self.link(ROOT / "bootstrap" / "schc.ll", compiler)
+            self.link_bootstrap(compiler)
             ir = directory / "quit.ll"
             program = directory / "quit"
             for source, expected in (
@@ -597,7 +781,7 @@ scope {{
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             compiler = directory / "schc"
-            self.link(ROOT / "bootstrap" / "schc.ll", compiler)
+            self.link_bootstrap(compiler)
             ir = directory / "read.ll"
             program = directory / "read"
             source = b"""
@@ -641,7 +825,7 @@ match getType(next) {
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             compiler = directory / "schc"
-            self.link(ROOT / "bootstrap" / "schc.ll", compiler)
+            self.link_bootstrap(compiler)
             ir = directory / "operators.ll"
             program = directory / "operators"
             source = b"""
@@ -694,7 +878,7 @@ match getType(next) {
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             compiler = directory / "schc"
-            self.link(ROOT / "bootstrap" / "schc.ll", compiler)
+            self.link_bootstrap(compiler)
             source = b"""
                 hold counter = 0;
                 let bump = function(value: Integer32): Integer32 {
@@ -1528,7 +1712,7 @@ match getType(next) {
                 (union + b"let row: Row = Item { value: 1 }; "
                  b"match getType(row) { Item {} , };", rb"missing match branch"),
                 (union + b"let row: Row = Item { value: 1 }; "
-                 b"let result = match getType(row) { Item { yield row.value; }, Empty {}, };", rb"invalid control flow"),
+                 b"let result: Integer32 = match getType(row) { Item { yield row.value; }, Empty {}, };", rb"type mismatch or invalid operation"),
                 (union + b"let row: Row = Item { value: 1 }; "
                  b"let result = match getType(row) { Item { yield row.value; }, Empty { yield false; }, };", rb"type mismatch or invalid operation"),
                 (b"yield 1;", rb"invalid control flow"),

@@ -5610,3 +5610,35 @@ Core 1 컴파일러 구현이나 전체 적합성 검증의 완료를 뜻하지 
 표준 및 변경 이력을 정리하도록 요청했다. 현재 문서의 표준 기준은
 Core 1로 두고, Core 0 전용 명세 본문 및 적용되지 않는 본문 규칙을
 제거했다. 기존 태그, 부트스트랩 및 회귀 예제는 구현 이력에 사용한다.
+
+### 파일 기반 컴파일 드라이버
+
+[사용자 발화](codex-turns.md#turn-file-compiler-driver)에서 Core 1
+컴파일러 구현을 시작하며 `schc SOURCE`는 `a.out`,
+`--emit-llvm`은 `a.ll`을 만들고 `-o`와 `--output`으로 출력
+파일을 지정할 수 있어야 한다고 정했다. 일차 작업에서는 별도
+스크립트를 사용했지만 [후속 사용자 발화](codex-turns.md#turn-native-compiler-driver)는
+`schc.schepf`를 빌드한 바이너리에서 동작해야 한다고 정정했다.
+[부트스트랩 컴파일러](../../bootstrap/schc.schepf)가 옵션을 해석하고
+[호스트 런타임](../../runtime/compiler_driver.c)이 파일과 Clang 호출을
+연결한다. 이 변경으로 컴파일러의 언어 기능 범위는 바뀌지 않는다.
+
+### Core 1 제어 흐름의 첫 구현
+
+[사용자 발화](codex-turns.md#turn-core1-control-flow-implementation)에서
+Core 1 컴파일러의 단계적 구현을 요청했다. 첫 제어 흐름 변경에서는
+`if … then`, `while … do`, 빈 본문, 모호한 else의 거부를
+구현했다. 기존 `match getType(...)`에 일반 분기의 `then`과
+`otherwise`를 연결했으며, 실행 및 컴파일 시점에 분기식 결과를
+구할 수 있다. 새 문법의 근거는 [구문 문서](syntax.md), 기존
+부트스트랩 소스와의 호환은 이 구현 단계의 전환 조치다. 일반 값
+match와 for는 이 변경 범위 밖이다.
+
+### 바이트 읽기 결과의 handle 구현
+
+[사용자 발화](codex-turns.md#turn-core1-read-handle-implementation)에 따라
+Core 1 구현을 이어갔다. 기존 바이트 읽기 결과에서 읽기 결점과
+성공 바이트 또는 EOF를 `handle`로 분리한다. 이어서 성공값의 널
+비교와 타입 분기를 지원한다. [복사 예제](../core/1.0-programs.md#파일-복사)는
+읽기 결점을 종료 상태로 처리하는 단일 파일 중간 단계다. 공개 모듈
+함수의 여러 I/O 결점 반환 및 일반 값의 타입 좁히기는 후속 구현이다.
