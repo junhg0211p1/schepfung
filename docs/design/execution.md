@@ -221,7 +221,7 @@ Core 1에서 `value handle fallback`은 결점이 발생했을 때만 대체식�
 Core 1.0에서는 [숫자 접미사](types.md#숫자-리터럴의-타입-접미사)를 사용한
 `quit 1u8;`도 종료 상태 1을 지정한다. `let status: Byte = 1;`처럼
 타입 주석으로 기대 타입을 지정하는 방식과 `quit 1;`의 문맥 해석도 유지한다.
-Core 0.25.1에서 내장 `fail()`을 제거했다.
+
 [결정 근거](source-review.md#quit의-기본-종료-상태)
 
 ### quit과 스코프 정리

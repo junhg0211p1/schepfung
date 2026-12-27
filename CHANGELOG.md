@@ -1,5 +1,12 @@
 # 변경 이력
 
+## Core 1.0 설계 — 미출시
+
+- Core 1.0을 현재 표준 문서의 기준으로 정리했다. 이전 Core 표준 본문은 현재 문서에서 제거하고, 과거 변경 이력의 명세 링크는 Core 0.25.2 태그에 연결했다. [Core 1.0 표준](docs/core/1.0.md)
+- 실행 시 인수 조회, 진입 파일 기준 모듈 경로, 모듈 복사와 초기화, 이름 있는 생성자와 필드 초기화 규칙을 명시했다. [실행](docs/design/execution.md#프로세스-명령행-인수) · [모듈](docs/design/modules.md#가져오기-대상의-정적-해석) · [클래스 생성](docs/design/objects.md#클래스-타입-호출과-생성-함수)
+- 값과 결점의 공존, 결점 검사에 쓰는 `handle`, 널 병합과 타입 분기, 값 있는 제어 이동과 스코프 정리를 정리했다. [결점 처리](docs/design/execution.md#결점이-있는-결과에-대한-사후-처리) · [구문](docs/design/syntax.md)
+- 런타임 `Natural`, `Integer`, `Fraction`, `Interval<Fraction>`의 계약과 기준 프로그램의 판정 사례를 기록했다. 저장소 컴파일러의 구현 버전은 Core 0.25.2다. [임의 정밀도 수](docs/design/arbitrary-precision.md) · [기준 프로그램](docs/core/1.0-programs.md)
+
 ## Core 0.25.2
 
 - 모든 표현식 문장은 세미콜론으로 끝난다. 블록형 `if`, `else if`, `while`의 이전 종결 예외를 제거했다. 빠진 세미콜론은 직전 토큰 끝에 진단한다.
@@ -16,7 +23,7 @@
 - `File::open`, `File::openWrite`, `File::openReadWrite`로 POSIX 파일을 연다. 쓰기용 기본값은 없으면 생성하고 있으면 열 때 비우기다. 파일 존재 조건과 쓰기 방식을 별도 인자로 지정하며, `APPEND`는 매 쓰기를 끝에 추가한다.
 - `readByte()`와 `writeByte(Byte)`로 파일과 표준 스트림을 다룬다. `io::stdin()`, `io::stdout()`, `io::stderr()`를 빌려 쓰며, 하나의 `&Readable`·`&Writable` 복사 함수가 파일과 표준 스트림을 모두 처리한다. [실행 예제](examples/core0_25.schepf)
 - 열린 파일의 소유권 복사를 검사한다. 스코프는 파일을 소유권 획득 역순으로 닫고 중간에 실패해도 나머지를 계속 닫는다. 닫기 결점은 `ScopeExit<CloseError>.errors`에 모으며, `OpenError.code`와 `CloseError.code`는 POSIX 오류 번호를 제공한다.
-- 명시적 반환 계약으로 파일 정리 결점을 함수 밖에 전달한다. 지원하는 숫자 결과에서 `ScopeExit<CloseError>`와 `ReadError`는 함께 남을 수 있다. `keep;`과 `keep else …;`는 처리 중인 결점만 제거하고 기존 성공값을 보존할 수 있다. [Core 기능 명세](docs/core/README.md#오류-객체와-함수-경계)
+- 명시적 반환 계약으로 파일 정리 결점을 함수 밖에 전달한다. 지원하는 숫자 결과에서 `ScopeExit<CloseError>`와 `ReadError`는 함께 남을 수 있다. `keep;`과 `keep else …;`는 처리 중인 결점만 제거하고 기존 성공값을 보존할 수 있다. [Core 기능 명세](https://github.com/schepfung/schepfung/blob/core-0.25.2/docs/core/README.md#오류-객체와-함수-경계)
 - 실행 스크립트에 POSIX 파일 런타임을 연결했다. 부트스트랩과 셀프호스팅의 현재 세대 컴파일러에는 기본 스택 한도에서 빌드할 수 있도록 LLVM `-O1`을 적용한다.
 
 ## Core 0.24
@@ -75,40 +82,40 @@
 
 ## Core 0.14
 
-- 함수가 이름 있는 레코드, 레코드 합집합, `Bytes`를 값으로 반환할 수 있게 했다. 합집합 반환은 구성 레코드를 받아 종류와 필드를 보존한다. [함수의 값 반환](docs/core/README.md#함수의-값-반환)
+- 함수가 이름 있는 레코드, 레코드 합집합, `Bytes`를 값으로 반환할 수 있게 했다. 합집합 반환은 구성 레코드를 받아 종류와 필드를 보존한다. [함수의 값 반환](https://github.com/schepfung/schepfung/blob/core-0.25.2/docs/core/README.md#함수의-값-반환)
 - `schc.sch`의 `emitExpression`은 타입 코드와 LLVM 레지스터 번호를 `EmittedValue`로 함께 반환한다. 공유 `ExpressionInfo` 테이블을 제거했고, LLVM 호출을 만들 때는 그 호출의 인수만 지역 버퍼에 담는다.
 - [반환 예제](examples/core0_14.sch)와 타입 및 반환 경로 오류 테스트를 추가했다. `selfhost.sh`로 검증한 LLVM IR을 `bootstrap/schc.ll`에 반영했다.
 
 ## Core 0.13
 
-- 불변 `Bytes` 값, 바이트 단위 `.length`와 인덱싱, 값 매개변수 전달을 추가했다. `appendBytes`는 리터럴과 `Bytes` 변수 모두 받는다. [Bytes 명세](docs/core/README.md#바이트열-값)
+- 불변 `Bytes` 값, 바이트 단위 `.length`와 인덱싱, 값 매개변수 전달을 추가했다. `appendBytes`는 리터럴과 `Bytes` 변수 모두 받는다. [Bytes 명세](https://github.com/schepfung/schepfung/blob/core-0.25.2/docs/core/README.md#바이트열-값)
 - 컴파일러는 입력을 전용 가변 용량 버퍼에 읽고, 키워드는 `Bytes` 값과 비교한다. 기존 128 KiB 입력 한도를 제거했다.
 - [예제](examples/core0_13.sch)는 NUL과 `0xFF`를 함수에 전달해 출력한다. 범위와 타입 오류를 회귀 테스트에 추가했고, `selfhost.sh`로 검증한 LLVM IR을 `bootstrap/schc.ll`에 반영했다.
 
 ## Core 0.12
 
 - 함수는 일반 인수를 새 매개변수 바인딩에 값으로 복사한다. 레코드와 레코드 합집합을 값 매개변수로 전달할 수 있고, 일반 버퍼 인수는 독립 저장 공간으로 복사된다.
-- 버퍼 저장 공간을 공유하려면 `&Buffer` 또는 `&Buffer<T>`를 선언하고 호출에서 `&name`을 넘긴다. `copyBytes`도 대상 버퍼를 명시적으로 빌린다. [함수 인수 명세](docs/core/README.md#함수-인수의-복사와-빌리기)
-- 빈 `GrowBuffer<T>`, 읽기 전용 `.length`, `append`, `appendBytes`를 추가했다. 일반 인수는 독립 복사하고 `&GrowBuffer<T>`는 저장 공간을 빌린다. 버퍼의 소유 스코프가 끝나면 메모리를 해제한다. [가변 용량 버퍼 명세](docs/core/README.md#가변-용량-버퍼)
+- 버퍼 저장 공간을 공유하려면 `&Buffer` 또는 `&Buffer<T>`를 선언하고 호출에서 `&name`을 넘긴다. `copyBytes`도 대상 버퍼를 명시적으로 빌린다. [함수 인수 명세](https://github.com/schepfung/schepfung/blob/core-0.25.2/docs/core/README.md#함수-인수의-복사와-빌리기)
+- 빈 `GrowBuffer<T>`, 읽기 전용 `.length`, `append`, `appendBytes`를 추가했다. 일반 인수는 독립 복사하고 `&GrowBuffer<T>`는 저장 공간을 빌린다. 버퍼의 소유 스코프가 끝나면 메모리를 해제한다. [가변 용량 버퍼 명세](https://github.com/schepfung/schepfung/blob/core-0.25.2/docs/core/README.md#가변-용량-버퍼)
 - Schepfung 컴파일러의 토큰과 LLVM 출력을 가변 용량 버퍼에 저장한다. 수동 토큰 슬롯과 출력 위치를 제거하고 [예제](examples/core0_12.sch), 범위 오류와 복사·빌리기 회귀 사례를 추가했다.
 - `scripts/selfhost.sh`로 세대를 검증해 `build/schc`를 갱신하고, 첫 설치용 부트스트랩 경로도 확장했다.
 
 ## Core 0.11
 
-- 가변 레코드 `*T`, 필드 대입, 호출 동안 가변 레코드를 빌리는 `&*T` 매개변수를 추가했다. [Core 기능 명세](docs/core/README.md#가변-레코드와-빌리기)
+- 가변 레코드 `*T`, 필드 대입, 호출 동안 가변 레코드를 빌리는 `&*T` 매개변수를 추가했다. [Core 기능 명세](https://github.com/schepfung/schepfung/blob/core-0.25.2/docs/core/README.md#가변-레코드와-빌리기)
 - Schepfung 컴파일러의 파서 커서와 노드 할당 위치를 `ParserState`로 옮겼다. LLVM 출력 위치, 레지스터 번호, 블록, 바인딩과 함수 상태는 `CodegenState`에 둔다.
 - [가변 레코드 예제](examples/core0_11.sch)와 오류 회귀 테스트를 추가했다. 부트스트랩에서 새 문법을 사용하는 컴파일러의 셀프호스팅을 검증한다.
 
 ## Core 0.10
 
-- 이름 있는 레코드 합집합과 초기값을 명시하는 합집합 버퍼를 추가했다. 문장형 `match`에서 레코드 타입별로 분기하며, 누락·중복·외부 타입 분기를 검사한다. [Core 기능 명세](docs/core/README.md#레코드-합집합과-합집합-버퍼)
+- 이름 있는 레코드 합집합과 초기값을 명시하는 합집합 버퍼를 추가했다. 문장형 `match`에서 레코드 타입별로 분기하며, 누락·중복·외부 타입 분기를 검사한다. [Core 기능 명세](https://github.com/schepfung/schepfung/blob/core-0.25.2/docs/core/README.md#레코드-합집합과-합집합-버퍼)
 - Schepfung 컴파일러에서 `if`, `while`, 호출, 이항 연산 노드의 구문 데이터를 레코드 합집합으로 옮겼다. 표현식의 타입과 인수 레지스터는 별도 테이블에 기록한다.
 - [합집합 버퍼 예제](examples/core0_10.sch)는 초기 행과 바뀐 행을 `match`로 읽어 `0`과 `42`를 출력한다. 전체 부트스트랩과 오류 회귀 테스트를 갱신했다.
 - 부트스트랩 스크립트는 인수를 생략하면 저장소의 `build/`에 결과를 저장한다. 이 디렉터리는 Git 추적에서 제외한다.
 
 ## Core 0.9
 
-- 이름 있는 레코드, 고정 용량 `buffer<Record>(N)`, 직접 호출의 `Buffer<Record>` 빌리기를 추가했다. [Core 기능 명세](docs/core/README.md)에 필드 초기화, 타입 일치, 인덱스 경계와 복사 규칙을 기록했다.
+- 이름 있는 레코드, 고정 용량 `buffer<Record>(N)`, 직접 호출의 `Buffer<Record>` 빌리기를 추가했다. [Core 기능 명세](https://github.com/schepfung/schepfung/blob/core-0.25.2/docs/core/README.md)에 필드 초기화, 타입 일치, 인덱스 경계와 복사 규칙을 기록했다.
 - Schepfung 컴파일러의 토큰과 지역 변수 바인딩을 각각 `Buffer<Token>`과 `Buffer<Binding>`으로 옮겼다. [갱신 예제](examples/core0_9.sch)는 빌린 버퍼에서 갱신한 값과 미리 읽은 값의 차이를 보여준다.
 - 부트스트랩 스크립트와 회귀 테스트에 Core 0.9 빌드와 오류 사례를 추가했다.
 
