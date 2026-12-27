@@ -1054,7 +1054,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
                     if (current(parser, &tokens) !== b')') {
                         while true {
                             hold name: *Integer32 = 0;
-                            if kind == TOKEN_PRINT_LINE && current(parser, &tokens) == TOKEN_IDENTIFIER
+                            if (kind == TOKEN_PRINT || kind == TOKEN_PRINT_LINE) && current(parser, &tokens) == TOKEN_IDENTIFIER
                                     && tokens[(*parser).tokenIndex + 1].kind == b':' {
                                 name = advance(parser);
                                 advance(parser);
@@ -1067,7 +1067,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
                             head = appendNode(&mem, head, tail, argument);
                             tail = argument;
                             if accept(parser, &tokens, b',') == 0
-                                    || (kind == TOKEN_PRINT_LINE && current(parser, &tokens) == b')') { break; };
+                                    || ((kind == TOKEN_PRINT || kind == TOKEN_PRINT_LINE) && current(parser, &tokens) == b')') { break; };
                         };
                     };
                     expect(&source, parser, &tokens, b')');
@@ -2475,69 +2475,15 @@ let copyBufferArgument = function(mem: &Buffer,
     return snapshot;
 };
 
-let emitPrint = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
-        codegen: &*CodegenState, value: EmittedValue, offset: Integer32): Integer32 {
-    let code = value.typeCode;
-    if code == TOKEN_NULL { return appendBytes(&output, b"  call i32 @puts(ptr @.null)\n"); };
-    if isNullable(code) {
-        let present = startInstruction(&mem, &output, codegen);
-        appendBytes(&output, b"extractvalue ");
-        emitValueType(&mem, &output, codegen, code);
-        emitRegister(&output, value.registerId);
-        let yes = freshId(codegen);
-        let no = freshId(codegen);
-        let end = freshId(codegen);
-        appendBytes(&output, b", 0\n  br i1 ");
-        emitRegister(&output, present);
-        appendBytes(&output, b", label ");
-        emitLabelRef(&output, yes);
-        appendBytes(&output, b", label ");
-        emitLabelRef(&output, no);
-        emitByte(&output, b'\n');
-        emitLabel(&mem, &output, codegen, yes);
-        let payload = startInstruction(&mem, &output, codegen);
-        appendBytes(&output, b"extractvalue ");
-        emitValueType(&mem, &output, codegen, code);
-        emitRegister(&output, value.registerId);
-        appendBytes(&output, b", 1\n");
-        emitPrint(&source, &mem, &output, codegen, emitted(code - NULLABLE_TYPE_BASE, payload), offset);
-        jump(&mem, &output, codegen, end);
-        emitLabel(&mem, &output, codegen, no);
-        appendBytes(&output, b"  call i32 @puts(ptr @.null)\n");
-        jump(&mem, &output, codegen, end);
-        emitLabel(&mem, &output, codegen, end);
-        return 0;
-    };
-    if code == TOKEN_BOOLEAN {
-        let bit = startInstruction(&mem, &output, codegen);
-        appendBytes(&output, b"icmp ne i32 ");
-        emitRegister(&output, value.registerId);
-        appendBytes(&output, b", 0\n");
-        let stringId = startInstruction(&mem, &output, codegen);
-        appendBytes(&output, b"select i1 ");
-        emitRegister(&output, bit);
-        appendBytes(&output, b", ptr @.true, ptr @.false\n  call i32 @puts(ptr ");
-        emitRegister(&output, stringId);
-        return appendBytes(&output, b")\n");
-    };
-    if code !== TOKEN_INTEGER32 && code !== TOKEN_BYTE { reject(&source, offset, ERROR_TYPE); };
-    appendBytes(&output, b"  call i32 (ptr, ...) @printf(ptr @.fmt, i32 ");
-    emitRegister(&output, value.registerId);
-    return appendBytes(&output, b")\n");
-};
-
-
-
-
-let printLineParameter = function(source: &GrowBuffer<Integer32>, token: Token): Integer32 {
+let printParameter = function(source: &GrowBuffer<Integer32>, token: Token): Integer32 {
     if matchesBytes(&source, token.byteOffset, token.byteLength, b"content") { return 0; };
     if matchesBytes(&source, token.byteOffset, token.byteLength, b"stream") { return 1; };
     rejectUnknownName(&source, token);
     return -1;
 };
 
-let emitPrintLine = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
-        codegen: &*CodegenState, value: EmittedValue, stream: Integer32, offset: Integer32): Integer32 {
+let emitTextOutput = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
+        codegen: &*CodegenState, value: EmittedValue, stream: Integer32, newline: Boolean, offset: Integer32): Integer32 {
     let code = value.typeCode;
     if isNullable(code) {
         let present = extractCell(&mem, &output, codegen, code, value.registerId, 0);
@@ -2553,12 +2499,12 @@ let emitPrintLine = function(source: &GrowBuffer<Integer32>, mem: &Buffer, outpu
         emitByte(&output, b'\n');
         emitLabel(&mem, &output, codegen, yes);
         let payload = extractCell(&mem, &output, codegen, code, value.registerId, 1);
-        let success = emitPrintLine(&source, &mem, &output, codegen,
-            emitted(code - NULLABLE_TYPE_BASE, payload), stream, offset);
+        let success = emitTextOutput(&source, &mem, &output, codegen,
+            emitted(code - NULLABLE_TYPE_BASE, payload), stream, newline, offset);
         let successLabel = (*codegen).currentBlock;
         jump(&mem, &output, codegen, end);
         emitLabel(&mem, &output, codegen, no);
-        let absent = emitPrintLine(&source, &mem, &output, codegen, emitted(TOKEN_NULL, 0), stream, offset);
+        let absent = emitTextOutput(&source, &mem, &output, codegen, emitted(TOKEN_NULL, 0), stream, newline, offset);
         jump(&mem, &output, codegen, end);
         emitLabel(&mem, &output, codegen, end);
         let result = startInstruction(&mem, &output, codegen);
@@ -2590,19 +2536,19 @@ let emitPrintLine = function(source: &GrowBuffer<Integer32>, mem: &Buffer, outpu
     };
     let result = startInstruction(&mem, &output, codegen);
     if code == TOKEN_INTEGER32 || code == TOKEN_BYTE {
-        appendBytes(&output, b"call i32 @sch_file_print_core_integer_line(i32 ");
+        appendBytes(&output, b"call i32 @sch_file_print_core_integer(i32 ");
         emitRegister(&output, stream);
         appendBytes(&output, b", i32 ");
         emitRegister(&output, value.registerId);
     } else {
-        appendBytes(&output, b"call i32 @sch_file_print_core_line(i32 ");
+        appendBytes(&output, b"call i32 @sch_file_print_core_text(i32 ");
         emitRegister(&output, stream);
         appendBytes(&output, b", ptr ");
         if code == 0 { appendBytes(&output, b"null"); }
         else if code == TOKEN_NULL { appendBytes(&output, b"@.line.null"); }
         else { emitRegister(&output, text); };
     };
-    appendBytes(&output, b")\n");
+    appendBytes(&output, if newline b", i32 1)\n" else b", i32 0)\n");
     return result;
 };
 
@@ -4682,13 +4628,13 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 appendBytes(&output, b")\n");
                 return emitted(TOKEN_INTEGER32, id);
             };
-            if kind == TOKEN_PRINT_LINE {
+            if kind == TOKEN_PRINT || kind == TOKEN_PRINT_LINE {
                 let parameters = buffer(2);
                 hold argument: *Integer32 = first;
                 while argument > 0 {
                     if mem[argument] == NODE_NAMED_ARGUMENT {
                         let name = tokens[mem[argument + NODE_TOKEN]];
-                        let parameter = printLineParameter(&source, name);
+                        let parameter = printParameter(&source, name);
                         if parameters[parameter] > 0 { reject(&source, name.byteOffset, ERROR_TYPE); };
                         parameters[parameter] = argument;
                     };
@@ -4736,18 +4682,12 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     };
                     argument = mem[argument + NODE_NEXT];
                 };
+                if kind == TOKEN_PRINT && content.typeCode == 0 { reject(&source, tokens[token].byteOffset, ERROR_TYPE); };
                 if stream == 0 {
                     stream = emitConstant(&mem, &output, codegen, 0 - STANDARD_OUTPUT - 1);
                 };
-                let status = emitPrintLine(&source, &mem, &output, codegen, content, stream, tokens[token].byteOffset);
+                let status = emitTextOutput(&source, &mem, &output, codegen, content, stream, kind == TOKEN_PRINT_LINE, tokens[token].byteOffset);
                 return emitted(TYPE_WRITE_RESULT, status);
-            };
-            if (kind == TOKEN_PRINT) {
-                if (first == 0) || mem[first + NODE_NEXT] > 0 { reject(&source, tokens[token].byteOffset, ERROR_TYPE); };
-                let value = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows, &assignments, &evalHeap, first, EMIT_VALUE, depth + 1, 0);
-                if value.typeCode == TYPE_NO_FLOW { return value; };
-                emitPrint(&source, &mem, &output, codegen, value, tokens[token].byteOffset);
-                return emitted(TOKEN_NULL, emitConstant(&mem, &output, codegen, 0));
             };
             hold functionNode: *Integer32 = 0;
             hold owner: *Integer32 = 0;
@@ -5969,7 +5909,8 @@ let emitProgram = function(mem: &Buffer,
     while fileCursor < nodeEnd {
         let fileKind = mem[fileCursor];
         if fileKind == NODE_HANDLE_QUIT || fileKind == NODE_HANDLE_BLOCK
-                || (fileKind == NODE_CALL && tokens[mem[fileCursor + NODE_TOKEN]].kind == TOKEN_PRINT_LINE)
+                || (fileKind == NODE_CALL && (tokens[mem[fileCursor + NODE_TOKEN]].kind == TOKEN_PRINT
+                    || tokens[mem[fileCursor + NODE_TOKEN]].kind == TOKEN_PRINT_LINE))
                 || (fileKind == NODE_METHOD_CALL && tokens[mem[fileCursor + NODE_TOKEN]].kind == TOKEN_WRITE_BYTE)
                 || (fileKind == NODE_QUALIFIED_CALL && standardDescriptor(&source, &tokens, mem[fileCursor + NODE_TOKEN],
                     mem[fileCursor + NODE_SECOND]) >= 0)
@@ -5981,18 +5922,13 @@ let emitProgram = function(mem: &Buffer,
     if fileCursor < nodeEnd {
         (*codegen).fileUsedFlag = true;
         appendBytes(&output, b"declare i32 @sch_file_open_core_string(ptr, i32, i32, i32)\ndeclare i32 @sch_file_write_core_byte(i32, i32)\ndeclare ptr @sch_file_scope_mark()\ndeclare ptr @sch_file_scope_release(ptr)\ndeclare void @sch_file_free_failures(ptr)\ndeclare void @sch_file_retain_failures(ptr)\ndeclare i32 @sch_file_failure_count(ptr)\ndeclare i32 @sch_file_failure_code_at(ptr, i32)\n");
-        appendBytes(&output, b"declare i32 @sch_file_print_core_line(i32, ptr)\ndeclare i32 @sch_file_print_core_integer_line(i32, i32)\n");
+        appendBytes(&output, b"declare i32 @sch_file_print_core_text(i32, ptr, i32)\ndeclare i32 @sch_file_print_core_integer(i32, i32, i32)\n");
         appendBytes(&output, b"@.line.true = private constant [5 x i32] [i32 4, i32 116, i32 114, i32 117, i32 101]\n");
         appendBytes(&output, b"@.line.false = private constant [6 x i32] [i32 5, i32 102, i32 97, i32 108, i32 115, i32 101]\n");
         appendBytes(&output, b"@.line.null = private constant [5 x i32] [i32 4, i32 110, i32 117, i32 108, i32 108]\n");
         appendBytes(&output, b"define internal void @sch.file.quit(i32 %status) {\n  %failures = call ptr @sch_file_scope_release(ptr null)\n  call void @sch_file_free_failures(ptr %failures)\n  call void @exit(i32 %status)\n  unreachable\n}\n");
     };
     emitTextConstants(&source, &output, &tokens);
-    appendBytes(&output, b"@.fmt = private constant [4 x i8] c\"%d\\0A\\00\"\n");
-    appendBytes(&output, b"@.true = private constant [5 x i8] c\"true\\00\"\n");
-    appendBytes(&output, b"@.false = private constant [6 x i8] c\"false\\00\"\n");
-    appendBytes(&output, b"@.null = private constant [5 x i8] c\"null\\00\"\n");
-    appendBytes(&output, b"declare i32 @printf(ptr, ...)\ndeclare i32 @puts(ptr)\n");
     hold node: *Integer32 = head;
     hold base: *Integer32 = AST_BASE;
     while node > 0 {

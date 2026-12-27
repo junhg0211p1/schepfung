@@ -205,7 +205,7 @@ int sch_file_write_core_byte(int descriptor, int byte)
     return sch_file_write_byte(descriptor, (uint8_t)byte);
 }
 
-int sch_file_print_core_line(int descriptor, const int32_t *text)
+int sch_file_print_core_text(int descriptor, const int32_t *text, int newline)
 {
     if (text != NULL) {
         size_t length = core_string_byte_count(text);
@@ -214,10 +214,10 @@ int sch_file_print_core_line(int descriptor, const int32_t *text)
             if (error != 0) return error;
         }
     }
-    return sch_file_write_core_byte(descriptor, '\n');
+    return newline ? sch_file_write_core_byte(descriptor, '\n') : 0;
 }
 
-int sch_file_print_core_integer_line(int descriptor, int32_t value)
+int sch_file_print_core_integer(int descriptor, int32_t value, int newline)
 {
     char text[16];
     int length = snprintf(text, sizeof text, "%d", (int)value);
@@ -226,7 +226,17 @@ int sch_file_print_core_integer_line(int descriptor, int32_t value)
         int error = sch_file_write_core_byte(descriptor, (unsigned char)text[index]);
         if (error != 0) return error;
     }
-    return sch_file_write_core_byte(descriptor, '\n');
+    return newline ? sch_file_write_core_byte(descriptor, '\n') : 0;
+}
+
+int sch_file_print_core_line(int descriptor, const int32_t *text)
+{
+    return sch_file_print_core_text(descriptor, text, 1);
+}
+
+int sch_file_print_core_integer_line(int descriptor, int32_t value)
+{
+    return sch_file_print_core_integer(descriptor, value, 1);
 }
 
 struct sch_file_owner *sch_file_scope_release(struct sch_file_owner *mark)

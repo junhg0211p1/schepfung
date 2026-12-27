@@ -22185,3 +22185,28 @@ schc.schepf를 빌드한 컴파일러가 직접 파일 컴파일 옵션을 처�
 연결하고 검증했다. Core 1 진행률과 남은 출력·입력 범위를 알렸다.
 
 </details>
+
+<a id="turn-core-1_4-print"></a>
+
+<details>
+<summary>173. core-1_4 커밋과 개행 없는 print</summary>
+
+**사용자 발화** · ㅇㅋ. core-1_4로 커밋하고 후속 구현해줘
+
+**최종 응답 요지** · 앞 단계의 printLine 구현을 core-1_4 이름으로
+커밋했다. 다음 단계에서 print의 개행을 없애고 기존 쓰기 스트림과
+WriteError 경로를 연결했다. 회귀 결과와 Core 1 진행률을 알렸다.
+
+</details>
+
+<a id="turn-commit-core-1_5"></a>
+
+<details>
+<summary>174. core-1_5 출력 변경 커밋</summary>
+
+**사용자 발화** · core-1_5로 커밋만! 수고햇어. 오늘은 여기까지~
+
+**최종 응답 요지** · 검증을 마친 개행 없는 print 변경을 core-1_5
+이름으로 커밋하고 작업트리가 깨끗한지 확인했다.
+
+</details>
