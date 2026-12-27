@@ -14,6 +14,30 @@
 | 파일, 모듈, 바이트 입출력 | [모듈과 이름공간](modules.md), [바이트 입출력](io.md) |
 | 컴파일러, LLVM | [컴파일러와 LLVM의 책임](compiler.md) |
 
+## 최근 설계 묶음의 정리
+
+- **모듈과 가져오기** · 중간 `import`는 도달 시 독립 복사본을
+  초기화한다. 모듈 값의 `let` 복사는 현재 상태를 옮기고, 공유
+  상태는 진입 모듈이 소유한 저장 공간의 주소로 전달할 수 있다.
+  [모듈 계약](modules.md#파일-실행과-가져오기)
+- **결점 구성과 처리** · 중위 `!`로 값에 결점 객체를 붙인다.
+  핸들러는 매치된 결점을 읽기 전용 목록으로 받을 수 있고,
+  `keep;`은 처리된 묶음만 제거한다. `Fault`의 함수 내부
+  처리 의무는 유지한다. [결점과 핸들러](execution.md#값에-결점을-붙이는-중위-연산자)
+- **가드가변과 사전 검사** · 주소 튜플의 `isOkWith`는 여러 후보를
+  함께 검사한다. 검사에 의존한 상태가 유지되면 대응하는 대입의
+  검증 결점을 제외할 수 있다. [동시 검사](memory.md#주소-튜플의-동시-검사)
+- **이름 있는 제어 이동과 정리** · `named` 및 `to`로 대상을
+  지정하고, 벗어나는 스코프를 정리한다. 반복에서 처리되지 않는
+  `ScopeExit`는 결과 타입에 남는다.
+  [제어 이동](syntax.md#이름을-지정하는-제어-이동) ·
+  [정리](execution.md#값을-가진-제어-이동의-자동-정리)
+
+모듈 복사에서 종속 모듈과 자원을 복사하는 범위, 동시 검사에서 실패
+원인을 조회하는 API, 가드된 주소의 상세 계약은 후속 검토 사항이다.
+이번 묶음은 96번까지 검토하고 쉬어 가기로 했다.
+[마지막 승인](source-review.md#반복-종료와-정리-결점-확정)
+
 ## 대화 목록
 
 [Codex 대화 차례별 결정 단위](codex-turns.md)에서 사용자 발화와 후속 응답을
@@ -47,7 +71,7 @@ Codex 링크는 해당 대화를 보유한 앱에서 열 수 있다. 결정 기�
 | Schepfung 표준 구현 현황과 논의 주제 파악 | [2026-12-21 · Codex](codex://threads/01a298ae-5118-75f3-b263-5c9456709f73) · [225건](codex-turns.md#thread-01a298ae-5118-75f3-b263-5c9456709f73) · [숫자 리터럴 타입 문맥](types.md#숫자-리터럴의-바인딩과-타입-문맥) | [부동소수점 연산 표준](types.md#ieee-754-부동소수점-연산) · [혼합 덧셈의 명시적 변환](source-review.md#integer64와-float64-덧셈의-명시적-변환) |
 | Schepfung 표준 구현 현황과 논의 주제 파악 | [2026-12-21 · Codex](codex://threads/01a298d8-3980-7283-936b-a32072b5ccef) · [0건](codex-turns.md#thread-01a298d8-3980-7283-936b-a32072b5ccef) | [상위 대화](codex://threads/01a298ae-5118-75f3-b263-5c9456709f73)에 연결된 하위 대화 |
 | 대화 기록 데이터베이스 만들기 | [2026-12-23 · Codex](codex://threads/01a2a1a3-7f11-7072-9d93-ad49ecd1d522) · [4건](codex-turns.md#thread-01a2a1a3-7f11-7072-9d93-ad49ecd1d522) | [결정 데이터베이스 운영](#갱신-방법) |
-| Core 1 출력·제어 흐름·연산자 | [Codex 원문](codex://threads/01a2b283-3cb6-7c01-94a3-88f5c807ec76) · [49건](codex-turns.md#thread-01a2b283-3cb6-7c01-94a3-88f5c807ec76) | [결정 및 변경 이력](source-review.md#core-1-출력과-제어-흐름-및-연산자) · [임의 정밀도 수](arbitrary-precision.md) |
+| Core 1 출력·제어 흐름·연산자 | [Codex 원문](codex://threads/01a2b283-3cb6-7c01-94a3-88f5c807ec76) · [94건](codex-turns.md#thread-01a2b283-3cb6-7c01-94a3-88f5c807ec76) | [결정 및 변경 이력](source-review.md#core-1-출력과-제어-흐름-및-연산자) · [임의 정밀도 수](arbitrary-precision.md) |
 | 표준 제안 일괄 검토 | [Codex 원문](codex://threads/01a2b315-0562-7fc1-928e-d85ad2d93013) · [8건](codex-turns.md#turn-bulk-standard-67-76) | [분수와 구간 67–76](source-review.md#bulk-standard-67-76) · [모듈과 이름공간 77–84](source-review.md#bulk-standard-77-84) · [검토 결과](source-review.md#module-standard-review-77-84) · [후속 결정](source-review.md#module-standard-followup-78-83) · [컬렉션 인덱싱 85–92](source-review.md#bulk-standard-85-92) · [인덱싱 검토](source-review.md#indexing-review-85-92) · [맵 쓰기 후속 결정](source-review.md#map-write-followup-89-92) · [일괄 갱신 철회](source-review.md#index-update-withdrawal-91-92) |
 
 다른 작업 디렉터리의 대화와 로컬에 없는 대화는 이 목록의 확인 범위 밖이다.

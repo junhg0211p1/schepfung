@@ -202,7 +202,7 @@ let ScopedResource: Interface = interface<E> {
     let release = method(): Null ! E;
 };
 
-// 열기 실패 원인 분류는 확정했다. 열거 선언 표기와 닫기 원인 목록은 후보다.
+// Core 1의 열기·닫기 실패 원인 목록. 열거 선언의 구체 표기는 초안이다.
 let OpenErrorReason: Enumeration = enumeration {
     Missing,
     PermissionDenied,

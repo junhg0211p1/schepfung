@@ -20476,3 +20476,664 @@ Natural의 뺄셈 결과는 Integer.
 응답과 Git 이력에서 확인할 수 있다.
 
 </details>
+
+
+<a id="turn-core-boundary-batch-101-107"></a>
+
+<details>
+<summary>50. Core 1 표준 경계의 일괄 검토 재개</summary>
+
+**사용자 발화**
+
+자 드가자~~ 또 bulk로 표준 경계 확정지어보자~~
+
+**최종 응답 요지**
+
+Core 1의 미해결 범위에서 후행 쉼표, 단일 원소 튜플, 빈 목록
+문맥, 인덱스 쓰기, 순환 모듈 초기화 전 호출, 닫기 결점, 가드된
+주소의 포함 시점에 관한 101–107번 후보를 제시했다.
+[일괄 제안](source-review.md#core-1-경계-후속-일괄-제안-101107)
+
+</details>
+
+
+<a id="turn-core-boundary-review-101-107"></a>
+
+<details>
+<summary>51. Core 1 경계 승인 및 초기화 전 호출 예제 요청</summary>
+
+**사용자 발화**
+
+101. 허용
+
+102. 좋아.
+
+103. 좋아.
+
+104. 굿
+
+105. 예시좀
+
+106. 그랭
+
+107. 흠... ㅇㅋ
+
+**최종 응답 요지**
+
+101–104·106–107번을 반영했다. 105번은 순환에서 안전한 호출과
+다른 함수를 거쳐 미초기화 상태를 읽는 호출의 차이를 예로 들었다.
+인덱스 쓰기의 타입, 단일 인덱스 대입의 평가 순서, 중복 가져오기를
+다음 후보로 제시했다.
+[검토 및 후보](source-review.md#core-1-경계-후속-일괄-검토-결과)
+
+</details>
+
+
+<a id="turn-transitive-init-and-import-lifetime"></a>
+
+<details>
+<summary>52. 간접 초기화 읽기 승인과 중복 가져오기 참조 수명 제안</summary>
+
+**사용자 발화**
+
+105. 음... 그러니까 `a.schepf`에서 `b::wrappedLimit()`도 안 되고, `b::readLimit()`도 안 되는 거지?
+     그렇다면 좋아.
+
+106. 이것도 예시좀!
+
+107. 좋아!
+
+108. 같은 스코프에서 같은 이름으로 같은 선언을 두번 가져오면... 첫번째 변수의 reference count가
+     없어지는 걸로 하자. 만약에 완전히 없어진다면, 그 변수는 스코프 나가기 전에 초기화되는 거야.
+     ScopeExit&lt;...&gt;도 발생할 수 있어.
+
+**최종 응답 요지**
+
+105번을 확정하고 106번의 닫기 결점 예를 제시했다. 사용자 번호
+108의 내용은 기존 110번 중복 가져오기 항목에 연결했다. 조기
+정리를 뜻하는지와 모듈이 소유한 값에도 적용할지를 확인했다.
+참조 교체 순서와 조기 정리 결점 전달을 후속 후보로 제시했다.
+[결정 및 후보](source-review.md#초기화-전-간접-읽기와-가져오기-수명-검토)
+
+</details>
+
+
+<a id="turn-index-write-and-import-confirmation"></a>
+
+<details>
+<summary>53. 초기화 전 호출 확인, 인덱스 쓰기 예제와 참조 수명</summary>
+
+**사용자 발화 요지**
+
+105번에서 두 호출이 모두 거부된다는 조건으로 승인했다. 108번의 예제를
+요청하고 109번을 승인했다. 110번은 동일한 가져오기 이름의 기존
+참조를 놓고, 참조가 모두 없어질 경우 스코프 종료 전 동작과
+`ScopeExit` 가능성을 제시했다.
+
+**최종 응답 요지**
+
+105번을 재확인하고 109번을 반영했다. 108번에서 쓰기 메서드와
+대입식의 성공값 차이를 예로 설명했다. 110번의 조기 정리와
+소유권 적용 범위를 확인할 사항으로 남겼다.
+
+</details>
+
+
+<a id="turn-index-value-import-cleanup"></a>
+
+<details>
+<summary>54. 쓰기 메서드의 값 반환과 모듈 조기 정리 확정</summary>
+
+**사용자 발화 요지**
+
+108번의 `setByIndex` 반환도 `value` 타입으로 정했다. 110번은
+마지막 참조가 사라질 때 즉시 정리한다는 의미이며 모듈에도 적용하라고 했다.
+
+**최종 응답 요지**
+
+두 결정을 반영하고 참조 교체 순서와 재가져오기 계약을 미정으로 남겼다.
+
+</details>
+
+
+<a id="turn-module-cleanup-batch"></a>
+
+<details>
+<summary>55. 후속 표준 일괄 제안 요청</summary>
+
+**사용자 발화**
+
+이어서 계속 결정 bulk
+
+**최종 응답 요지**
+
+참조 교체 순서, 조기 정리 실패, 재가져오기, 멤버 및 진입 모듈 수명,
+인덱스 쓰기 반환 계약을 111–116번 승인 후보로 제시했다.
+
+</details>
+
+
+<a id="turn-module-cleanup-batch-approval"></a>
+
+<details>
+<summary>56. 111–116번 승인</summary>
+
+**사용자 발화 요지** · 111–116번을 모두 승인했다.
+
+**최종 응답 요지** · 승인 사항을 반영하고 순환 모듈의 수명 단위,
+정리 순서, 결점 전달을 117–119번 후보로 제시했다.
+
+</details>
+
+
+<a id="turn-module-copy-and-cleanup-order"></a>
+
+<details>
+<summary>57. 모듈 복사 제시, 118·119번 승인</summary>
+
+**사용자 발화 요지** · `main → a → b`와 `main → b`의 수명이
+독립적이어야 하며 가져오기에서 모듈을 복사해야 한다고 했다.
+118·119번을 승인했다.
+
+**최종 응답 요지** · 순환 묶음의 정리 순서와 결점 전달을 반영하고,
+모듈 복사와 기존 상태 공유 계약 사이의 적용 범위를 물었다.
+
+</details>
+
+
+<a id="turn-module-copy-no-state-sharing"></a>
+
+<details>
+<summary>58. 모듈 가져오기 복사본의 상태 독립 확정</summary>
+
+**사용자 발화** · 117. 그건 아니야. 보이지 않아.
+
+**최종 응답 요지** · 다른 모듈에서 가져온 복사본 사이에 상태를
+공유하지 않는다고 반영했다. 같은 가져오는 모듈 내부의 재사용과
+복사 초기화 등의 세부 계약은 별도로 남겼다.
+
+</details>
+
+
+<a id="turn-global-state-and-bulk-resume"></a>
+
+<details>
+<summary>59. 전역 상태 표현 질문과 일괄 제안 재개 요청</summary>
+
+**사용자 발화 요지** · 모듈을 복사할 때 전역 변수를 어떻게 만들 수
+있는지 물었고, 후속 제안 묶음을 계속 이어 달라고 했다.
+
+**최종 응답 요지** · 한 소유자가 가진 저장 공간의 주소를 공유하는
+방법을 설명하고 공유 상태와 모듈 복사 규칙의 120–123번을 제안했다.
+
+</details>
+
+
+<a id="turn-module-copy-reuse-question"></a>
+
+<details>
+<summary>60. 공유 상태와 초기화 승인, 재사용 이유 질문</summary>
+
+**사용자 발화 요지** · 120·121·123번을 승인하고 122번의 이유를 물었다.
+
+**최종 응답 요지** · 승인 규칙을 반영하고 재사용과 새 초기화의 차이를
+설명했다. 실패한 초기화, 순환 소유, 별칭 수명 후보를 이어 제시했다.
+
+</details>
+
+
+<a id="turn-reimport-resets-state"></a>
+
+<details>
+<summary>61. 반복 import의 재초기화와 let 상태 보존</summary>
+
+**사용자 발화 요지** · 반복 `import b`는 상태를 0으로 시작하고,
+`let b = b`는 상태 5를 보존하는 예를 제시했다. 124·125번은
+승인했고 126번은 예제에 맞춰 필요할 때 다시 묻도록 했다.
+
+**최종 응답 요지** · 두 예의 동작과 승인 사항을 기록하고, 가져오기
+배치와 같은 이름의 모듈 선언이 이전 계약을 바꾸는지 확인했다.
+
+</details>
+
+
+<a id="turn-module-snapshot-and-import-placement"></a>
+
+<details>
+<summary>62. import 배치 근거 질문, 모듈 현재 상태 복사와 주소 별칭</summary>
+
+**사용자 발화 요지** · 127번의 배치 이유를 물었다. 128번의 현재 상태
+복사와 독립 변경을 예로 정했다. 129번을 승인했다.
+
+**최종 응답 요지** · 이전 발화의 배치 근거를 확인하고 128·129번을
+반영했다. 위치별 실행, 같은 이름의 복사, 복사 불가 자원의 후보를
+제시했다.
+
+</details>
+
+
+<a id="turn-import-placement-context-and-copy-approval"></a>
+
+<details>
+<summary>63. 가져오기 배치의 원래 맥락과 새 복사 후보 승인</summary>
+
+**사용자 발화 요지** · 순환의 미초기화 접근이 배치 제한의 배경이었는지
+더 정확한 맥락을 요청하고, 128·129는 직전의 새 질문에 대한 승인이라고 했다.
+
+**최종 응답 요지** · 원문 87–90번의 순서를 확인하고, 직전 130·131에
+해당하는 복사 결정을 반영했다. 중간 가져오기에서 이름 연결과 초기화를
+분리하는 후보를 제시했다.
+
+</details>
+
+
+<a id="turn-mid-scope-import-approved"></a>
+
+<details>
+<summary>64. 스코프 중간 import 및 컴파일 시점 연결 승인</summary>
+
+**사용자 발화 요지** · 127·132번을 승인했다.
+
+**최종 응답 요지** · 가져오기 위치 및 평가 규칙을 반영하고 분기,
+반복, 후속 이름 교체의 133–135번을 제안했다.
+
+</details>
+
+
+<a id="turn-import-failure-replaces-binding"></a>
+
+<details>
+<summary>65. 분기·반복 가져오기 승인 및 초기화 실패의 바인딩 정정</summary>
+
+**사용자 발화 요지** · 133·134번을 승인했다. 초기화 실패 사례를
+물었고 결점 가능한 경우에만 핸들러를 허용하고 싶다고 했다.
+같은 이름의 새 가져오기가 실패해도 이전 바인딩을 유지하지 않기로 했다.
+
+**최종 응답 요지** · 실패 사례와 범위를 설명하고 승인·수정 사항을
+반영했다. 핸들러 허용 조건, 복수 결점, 대체 모듈을 후보로 제시했다.
+
+</details>
+
+
+<a id="turn-import-handler-pure-and-combined-errors"></a>
+
+<details>
+<summary>66. 결점 없는 가져오기 핸들러와 복합 결점 승인</summary>
+
+**사용자 발화 요지** · 결점 없는 값에도 핸들러를 붙일 수 있고 실행되지
+않는다고 136번을 수정했다. 137·138번을 승인했다.
+
+**최종 응답 요지** · 수정 및 승인을 반영하고 복구의 139–141번을 제안했다.
+
+</details>
+
+
+<a id="turn-import-mixed-result-approval"></a>
+
+<details>
+<summary>67. 가져오기 결점과 성공값 공존 승인</summary>
+
+**사용자 발화** · 모두 굿
+
+**최종 응답 요지** · 139–141번을 반영하고 가져오기 복구의
+142–144번을 제안했다.
+
+</details>
+
+
+<a id="turn-import-keep-and-retry-research"></a>
+
+<details>
+<summary>68. 최대 여덟 항목 요청 및 가져오기 핸들러 표현 조사</summary>
+
+**사용자 발화 요지** · 한 묶음에 최대 여덟 개를 요청했다. 142번에서
+핸들러 반환값으로 바인딩을 정하는 방향과 성공값 유지 표기의 기존
+근거를 물었다. 143번을 승인하고 144번에서 핸들러 안의
+`yield import something`과 중복 정리 방지를 확인했다.
+
+**최종 응답 요지** · `keep;`과 기존 재시도 근거를 찾고,
+`pass`, `Null` 모듈 결과, `valueWithoutError`의 상태를 설명했다.
+145–152번 후보를 제시했다.
+
+</details>
+
+
+<a id="turn-import-keep-pass-approved"></a>
+
+<details>
+<summary>69. keep·pass의 의미와 가져오기 복구 승인</summary>
+
+**사용자 발화 요지** · 145–152번을 승인했다. `keep`은 처리한 결점만
+제외하며 `pass`는 빈 스코프처럼 `null`을 반환한다고 명시했다.
+
+**최종 응답 요지** · 승인 사항을 기록하고 153–160번을 제안했다.
+
+</details>
+
+
+<a id="turn-empty-handle-and-result-construction"></a>
+
+<details>
+<summary>70. pass 철회와 값·결점 합성 표기 질문</summary>
+
+**사용자 발화 요지** · `pass` 대신 빈 `handle;`을 허용했다.
+일반 결과에서의 `keep`을 확인하고 값과 결점을 함께 반환할 표기를
+물었다. 155번은 보류하고 156–160번을 승인했다.
+
+**최종 응답 요지** · 승인 내용을 반영하고 직접 결과 합성에 관한
+161–168번을 후보로 제시했다.
+
+</details>
+
+
+<a id="turn-infix-defect-composition-approved"></a>
+
+<details>
+<summary>71. 중위 !와 왼쪽 결합 확정</summary>
+
+**사용자 발화 요지** · 161–165·168번을 승인했다. 기존 결점도 새
+결점과 합치고 여러 중위 `!`는 왼쪽부터 계산하도록 정했다.
+
+**최종 응답 요지** · 표기와 연쇄를 반영하고 169–176번을 제안했다.
+
+</details>
+
+
+<a id="turn-infix-defect-evaluation-approved"></a>
+
+<details>
+<summary>72. 중위 결점 합성의 평가 및 타입 승인</summary>
+
+**사용자 발화** · 전부 굿
+
+**최종 응답 요지** · 169–176번을 반영하고 여러 결점의 처리 단위와
+순서에 관한 177–184번을 제안했다.
+
+</details>
+
+
+<a id="turn-handle-error-batch-selection"></a>
+
+<details>
+<summary>73. 여러 결점의 일괄 처리와 구별 방법 질문</summary>
+
+**사용자 발화 요지** · 같은 타입 오류 구별 방법을 물었다. 타입
+미지정 핸들러는 전체, 지정 핸들러는 일치한 전체를 함께 받자고 했다.
+181·183·184번 승인, 180·182번 보류.
+
+**최종 응답 요지** · 선택 범위를 반영하고 결점 목록 바인딩의
+185–192번을 제안했다.
+
+</details>
+
+
+<a id="turn-error-list-binding-approved"></a>
+
+<details>
+<summary>74. 결점 목록 바인딩과 일괄 처리 승인</summary>
+
+**사용자 발화 요지** · 185–192번 모두 승인.
+
+**최종 응답 요지** · 목록 및 스칼라 바인딩 계약을 반영하고
+193–200번을 제안했다.
+
+</details>
+
+
+<a id="turn-defect-list-fault-approval"></a>
+
+<details>
+<summary>75. 혼합 Error·Fault 목록 승인</summary>
+
+**사용자 발화 요지** · 193–200번을 승인했으며 `List<Fault>`와
+`List<Error | Fault>`도 허용한다고 보완했다.
+
+**최종 응답 요지** · 목록 규칙을 반영하고 혼합 핸들러의
+201–208번을 제안했다.
+
+</details>
+
+
+<a id="turn-defect-type-filtering-approved"></a>
+
+<details>
+<summary>76. 혼합 결점 타입 필터링과 Fault 전파 제한 승인</summary>
+
+**사용자 발화 요지** · 201번에 타입 필터링을 요구하고 202–208번을
+승인했다. `List<Error>` 뒤에 남은 `Fault`도 같은 함수에서
+처리하는 예를 제시했다.
+
+**최종 응답 요지** · 승인 내용을 반영하고 209–216번을 제안했다.
+
+</details>
+
+
+<a id="turn-fault-filter-and-yield-retry"></a>
+
+<details>
+<summary>77. Fault 타입 좁히기와 yield 재대입 예 승인</summary>
+
+**사용자 발화 요지** · 212번은 `Error`로 좁힌 뒤 처리하도록 수정하고,
+214번의 후보값 재대입 예와 나머지를 승인했다.
+
+**최종 응답 요지** · 수정과 승인 예제를 반영하고 217–224번을 제안했다.
+
+</details>
+
+
+<a id="turn-assignment-retry-evaluation-question"></a>
+
+<details>
+<summary>78. 대입 재시도 평가 순서 질문</summary>
+
+**사용자 발화 요지** · 217·220–224번을 승인했다. 218번의 대상 식은
+재평가해야 한다고 했고, 끝없는 평가와 219번의 실패 경로를 물었다.
+
+**최종 응답 요지** · 승인 사항을 반영하고 225–232번을 제안했다.
+
+</details>
+
+
+<a id="turn-isokwith-and-retry-approval"></a>
+
+<details>
+<summary>79. 사전 검증과 재시도 승인</summary>
+
+**사용자 발화 요지** · `isOkWith()` 무결점 대입을 제시하고,
+228번 대신 50 실패 후 3 검증 예를 들었다. 나머지 답변은 승인했다.
+
+**최종 응답 요지** · 승인 범위를 반영하고 233–240번을 제안했다.
+
+</details>
+
+
+<a id="turn-preflight-reset-numbering"></a>
+
+<details>
+<summary>80. 개별 검사 조합과 번호 재시작 요청</summary>
+
+**사용자 발화 요지** · 233–238·240번을 승인했다. 239번은 검사 논리곱을
+제안했고 새 질문 번호를 1부터 시작하도록 했다.
+
+**최종 응답 요지** · 승인한 내용을 반영하고 개별 검사와 동시 후보 상태의
+차이를 예로 설명했다. 새 1–8번을 제안했다.
+
+</details>
+
+
+<a id="turn-joint-isokwith-question"></a>
+
+<details>
+<summary>81. 검사 근거 승인과 동시 isOkWith 표기 질문</summary>
+
+**사용자 발화 요지** · 2–8번을 승인하고 두 저장 공간의 동시 검사
+표기를 물었다.
+
+**최종 응답 요지** · 승인 사항을 반영하고 주소 튜플과 9–16번
+세부 규칙을 제안했다.
+
+</details>
+
+
+<a id="turn-joint-tuple-validation-approval"></a>
+
+<details>
+<summary>82. 주소 튜플 isOkWith 승인</summary>
+
+**사용자 발화 요지** · 튜플 메서드 표기를 제시하고 9–16번을 승인했다.
+
+**최종 응답 요지** · 승인된 규칙을 반영하고 17–24번을 제안했다.
+
+</details>
+
+
+<a id="turn-address-tuple-signature-approved"></a>
+
+<details>
+<summary>83. 주소 튜플 서명과 검증 평가 승인</summary>
+
+**사용자 발화 요지** · 17번의 주소 타입 튜플 서명을 정정하고
+18–24번을 승인했다.
+
+**최종 응답 요지** · 승인 사항을 반영하고 25–32번을 제안했다.
+
+</details>
+
+
+<a id="turn-preflight-address-and-evidence-approved"></a>
+
+<details>
+<summary>84. 주소와 검사 근거 승인</summary>
+
+**사용자 발화** · 모두 굿
+
+**최종 응답 요지** · 25–32번을 반영하고 제약 평가 및 진단의
+33–40번을 제안했다.
+
+</details>
+
+<details>
+<summary>85. 제약식의 뜻 질문</summary>
+
+**사용자 발화** · 제약식이 뭐야
+
+**최종 응답 요지** · 앞서 제시한 `Integer32 > minimum` 예로 제약식과
+후보값 검사를 설명했다. 33–40번은 승인 대기다.
+
+</details>
+
+
+<a id="turn-constraint-evaluation-approved"></a>
+
+<details>
+<summary>86. 제약식 평가와 진단 승인</summary>
+
+**사용자 발화** · 모두 굿
+
+**최종 응답 요지** · 33–40번을 반영하고 41–48번을 제안했다.
+
+</details>
+
+
+<a id="turn-dependent-constraints-approved"></a>
+
+<details>
+<summary>87. 종속 제약 전체 승인</summary>
+
+**사용자 발화** · 모두 굿
+
+**최종 응답 요지** · 41–48번을 반영하고 반복 제어와 분기의 49–56번을 제안했다.
+
+</details>
+
+
+<a id="turn-named-loops-and-match-approved"></a>
+
+<details>
+<summary>88. 이름 있는 반복과 분기 승인</summary>
+
+**사용자 발화 요지** · 49번에 이름 있는 반복과 바깥 대상으로의
+`continue`, `break`를 추가했다. `scope`의 `named`는 선택 사항으로
+정했다. 50–56번을 승인했다.
+
+**최종 응답 요지** · 이름 있는 제어 이동과 예제를 반영하고
+57–64번을 제안했다.
+
+</details>
+
+
+<a id="turn-control-label-scope-approval"></a>
+
+<details>
+<summary>89. 제어 이름과 바깥 break 결과 승인</summary>
+
+**사용자 발화 요지** · 57–64번을 승인하며 이름의 컴파일 시점 해석,
+`return to` 금지, 관찰 불가능한 중간 `Null`의 제외를 보완했다.
+
+**최종 응답 요지** · 승인 사항을 반영하고 65–72번을 제안했다.
+
+</details>
+
+
+<a id="turn-named-handler-yield-defect-approved"></a>
+
+<details>
+<summary>90. 이름 있는 핸들러와 결점 가능 yield 승인</summary>
+
+**사용자 발화 요지** · 65–72번을 승인하고 명시적 대상의
+`yield ... handle` 및 처리되지 않은 결과의 결점 보존을 명시했다.
+
+**최종 응답 요지** · 승인 사항을 반영하고 73–80번을 제안했다.
+
+</details>
+
+
+<a id="turn-targeted-transfer-handler-approved"></a>
+
+<details>
+<summary>91. 값 전달과 핸들러 결합 승인</summary>
+
+**사용자 발화** · 모두 굿.
+
+**최종 응답 요지** · 73–80번을 반영하고 제어 이동 정리의
+81–88번을 제안했다.
+
+</details>
+
+
+<a id="turn-continue-cleanup-example-request"></a>
+
+<details>
+<summary>92. 제어 이동 정리 승인 및 continue 예제 요청</summary>
+
+**사용자 발화 요지** · 81–84·87·88번을 승인하고 85·86번 예제를 요청했다.
+
+**최종 응답 요지** · 승인 내용을 반영하고 파일 정리 실패의 continue
+예제와 89–96번을 제시했다.
+
+</details>
+
+
+<a id="turn-loop-cleanup-approved-and-pause"></a>
+
+<details>
+<summary>93. 반복 정리 승인과 설계 묶음 정리 요청</summary>
+
+**사용자 발화 요지** · 85·86·89–96번을 승인했다. 89번에서
+미처리 `ScopeExit` 가능성을 결과 타입에 남기도록 명시했다.
+새 제안은 잠시 쉬고 지금까지의 결과를 정리해 달라고 했다.
+
+**최종 응답 요지** · 승인한 규칙을 반영하고 결정 데이터베이스에
+최근 설계 주제와 후속 검토 항목을 정리했다.
+
+</details>
+
+<details>
+<summary>94. 이번 설계 묶음 커밋 요청</summary>
+
+**사용자 발화** · git commit
+
+**최종 응답 요지** · 이번 설계 문서와 결정 기록을 한 로컬 커밋으로
+정리했다. 실제 커밋은 Git 이력과 최종 응답을 참조한다.
+
+</details>

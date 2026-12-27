@@ -229,8 +229,14 @@ EOF에서 미완성으로 끝난 바이트열의 시작 위치이며, 줄의 첫
 
 Core 1의 `OpenError.reason`에서 경로 부재는 `Missing`, 권한으로
 거부된 경우는 `PermissionDenied`, 나머지는 `Other`로 분류한다.
-호스트 오류 번호는 `OpenError.code`에 보존한다. 닫기 실패의 구체적인
-원인 목록과 운영체제 오류 번호의 분류는 미정이다. [세 번째 일괄 승인 근거](source-review.md#core-1-세-번째-일괄-검토-결과)
+호스트 오류 번호는 `OpenError.code`에 보존한다. Core 1의
+`CloseError.reason`은 `CloseErrorReason::Other`를 제공한다.
+호스트의 구체적인 오류 번호는 `CloseError.code`에서 읽는다. 예를 들어 파일의
+자동 닫기가 실패하면 스코프는 `CloseError`를
+`ScopeExit<CloseError>.errors`에 담아 전달한다. 해당
+`CloseError.reason`은 `CloseErrorReason::Other`이고 `code`는
+호스트가 반환한 오류 번호다.
+[101–107번 검토 결과](source-review.md#core-1-경계-후속-일괄-검토-결과) [세 번째 일괄 승인 근거](source-review.md#core-1-세-번째-일괄-검토-결과)
 [결정 근거](source-review.md#열기와-닫기-원인의-열거-타입)
 
 ## 미확정 제안
@@ -241,4 +247,4 @@ Core 1의 `OpenError.reason`에서 경로 부재는 `Missing`, 권한으로
 
 ## 미해결 문제
 
-닫기 결점의 원인 목록과 호스트 오류 번호의 구체적인 분류표는 미정이다.
+이후 버전의 닫기 결점 분류와 호스트 오류 번호의 구체적인 분류표는 미정이다.
