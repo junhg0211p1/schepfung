@@ -35,7 +35,7 @@
   `Byte`, EOF이면 `null`, 읽기에 실패하면 `ReadError`를 반환한다.
   타입 식의 결합은 [자료형과 값](types.md#확정)을 따른다.
 - `Writable.writeByte(byte: Byte)`의 반환 타입은 `Null ! WriteError`다.
-  운영체제가 바이트를 받아들이면 `null`, 쓰기에 실패하면 `WriteError`를 반환한다.
+  운영체제가 바이트를 받아들이면 `null`, 쓰기에 실패하면 `WriteError`를 반환한다. 성공 상태가 저장 장치에 영속 기록됐음을 보장하지는 않는다.
 
 현재 [Core 표준 입력의 바이트 읽기](../core/README.md#정수-버퍼와-바이트-입출력)는
 성공한 바이트를 `Integer32`로 표현한다.
@@ -45,7 +45,8 @@
 
 파일 열기 실패는 `OpenError`로, 바이트 쓰기 실패는 `WriteError`로 표현한다.
 첫 POSIX Core에서 `OpenError.code`와 `CloseError.code`는 각각 해당 연산의 호스트
-오류 번호를 담는 읽기 전용 `Integer32` 필드다.
+오류 번호를 담는 읽기 전용 `Integer32` 필드다. `ReadError`와 `WriteError`의 읽기 전용 `code: Integer32 | Null`은
+호스트 오류 번호가 있으면 그 값을, 없으면 `null`을 담는다.
 
 열린 파일의 접근과 수명 이동에는 [일반 메모리 관리 규약](memory.md)을 적용한다.
 파일은 그 수명을 관리하는 스코프가 끝날 때 자동으로 닫힌다.
@@ -159,7 +160,7 @@ result handle (exitError: ScopeExit<CloseError>) {
 
 `print(content)`는 `Stringifiable` 값에서 얻은 문자열을 표준 출력에
 쓴다. `printLine(content)`은 같은 문자열 뒤에 `"\n"`을 붙인다.
-`printLine()`은 개행만 쓴다. `print("*"); printLine();`의 출력은
+`printLine()`은 개행만 쓴다. `print("")`은 쓰기를 시도하지 않고, `printLine("")`은 개행을 쓴다. `print("*"); printLine();`의 출력은
 `"*\n"`이다.
 
 두 함수는 `Writable`인 `stream` 인수를 받는다. 기본 스트림은
@@ -174,6 +175,9 @@ Core 1의 출력 API는 이 두 함수로 구성한다.
 모두 기록해야 성공한다. 본문을 쓴 뒤 개행 쓰기가 실패해도 호출 결과는
 `WriteError`를 포함한다. [두 번째 일괄 승인 근거](source-review.md#core-1-두-번째-일괄-검토-결과)
 
+`print`와 `printLine`의 반환 타입은 `Null ! WriteError`이며
+성공하면 `null`을 반환한다.
+
 ### 줄 입력
 
 `inputLine()`은 `Readable`인 `stream` 인수를 받으며 기본값은
@@ -182,7 +186,9 @@ Core 1의 출력 API는 이 두 함수로 구성한다.
 
 `inputLine()`은 선택한 입력에서 다음 `\n`까지 읽고 그 `\n`을 결과에
 포함한다. 입력에 `\r\n`이 있으면 두 문자 모두 보존한다. 읽을 내용이
-없는 상태에서 EOF에 도달하면 `""`를 반환한다. 개행 없이 끝나는 마지막
+없는 상태에서 EOF에 도달하면 `""`를 반환한다. 공개 반환 계약은
+`String ! ReadError, InvalidUTF8Error`다. EOF의 빈 문자열은
+성공값이며, 줄 끝을 제거하기 전에 빈 줄과 구분한다. 개행 없이 끝나는 마지막
 줄은 EOF까지 읽은 내용으로 반환하고, 다음 호출이 `""`를 반환한다.
 
 | 남은 입력 | `inputLine()` 반환값 |
@@ -193,18 +199,28 @@ Core 1의 출력 API는 이 두 함수로 구성한다.
 | 개행 없이 끝나는 `"42"` | `"42"`, 다음 호출은 `""` |
 | 읽을 내용이 없는 EOF | `""` |
 
+같은 `Readable`에서 줄 읽기와 바이트 읽기는 다음 미소비 위치를
+공유한다. 예를 들어 표준 입력의 미소비 내용이 `"hello\nthis"`라면
+`inputLine()`은 `"hello\n"`을 반환하고 다음 `io::stdin().readByte()`는
+`b't'`를 반환한다. 그 뒤 남은 내용은 `"his"`다. 내부 버퍼링은
+관찰되는 위치를 바꾸지 않는다. 읽기 실패를 처리한 뒤에도 다음
+미소비 바이트부터 읽고, 이미 소비한 줄 조각을 다시 반환하지 않는다.
+
 입력 스트림을 읽다가 실패하면 `ReadError`를 전파한다.
-`inputLine()`에서 발생한 `ReadError`의 `bytesRead: UnsignedInteger64`는
+`inputLine()`에서 발생한 `ReadError`의 `bytesRead: Natural`는
 이번 호출이 실패 전에 성공적으로 읽은 바이트 수다. 첫 바이트를 읽기
 전에 실패하면 0이고, 세 바이트를 읽은 뒤 실패하면 3이다.
 
 잘못된 UTF-8에는 `InvalidUTF8Error`를 반환한다. 그 결점의
-`byteOffset: UnsignedInteger64`는 이번 줄에서 첫 번째로 잘못되거나
+`byteOffset: Natural`는 이번 줄에서 첫 번째로 잘못되거나
 EOF에서 미완성으로 끝난 바이트열의 시작 위치이며, 줄의 첫 바이트가
 위치 0이다. 줄 읽기 자체가 성공하면 줄 전체를 읽은 뒤 UTF-8을
 검사한다. 잘못된 줄의 디코딩 결점을 호출자가 처리하면 다음 호출은
-다음 줄부터 읽는다. 표현 범위를 넘는 입력의 처리 정책과 위치 필드의
-임의 정밀도 타입 전환은 추가 검토 사항이다. [후속 사용자 결정](source-review.md#인덱싱종료입력의-후속-결정) [네 번째 일괄 검토 결과](source-review.md#core-1-네-번째-일괄-검토-결과)
+다음 줄부터 읽는다. 바이트 수와 위치는 모두 임의 정밀도의 `Natural`로 표시한다. [후속 사용자 결정](source-review.md#인덱싱종료입력의-후속-결정) [네 번째 일괄 검토 결과](source-review.md#core-1-네-번째-일괄-검토-결과)
+
+실패 전에 받은 바이트에 잘못된 UTF-8이 있어도 줄 읽기 자체가
+실패한 호출에서는 `ReadError`를 반환한다.
+[177–184번 확정](source-review.md#종료와-입출력-결점-확정)
 
 읽다가 실패하면 모은 일부를 성공한 줄로 반환하지 않고, 이미 읽은
 바이트를 되감지 않는다. `""`는 읽을 내용이 없는 EOF를 뜻한다.

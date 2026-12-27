@@ -48,6 +48,10 @@ let Indexable: Interface = interface<K, R> {
     let getByIndex = method(index: K): R;
 };
 
+let IndexWritable: Interface = interface<K, V, R> {
+    let setByIndex = mutualMethod(index: K, value: V): R;
+};
+
 let Iterable: Interface = interface<T> {
     let getNext = mutualMethod(): T ! IterationEndError;
 };
@@ -60,7 +64,7 @@ let Enumeratable: Interface = interface<T> {
  * description: 길이가 바뀔 수 있는 목록. 인덱스 타입은 후보다.
  */
 let List: Interface = interface<T>
-    @ Indexable<Integer64, T ! EmptyListError>, Enumeratable<T> {
+    @ Indexable<Integer, T ! EmptyListError>, Enumeratable<T> {
     /**
      * description: |
      *   목록에서 한 원소를 위치로 읽는다.
@@ -75,7 +79,7 @@ let List: Interface = interface<T>
      *   - |
      *       `[10, 20, 30, 40][4]`는 `10`이고, `[][0]`은 `EmptyListError`다.
      */
-    let getByIndex = method(index: Integer64):
+    let getByIndex = method(index: Integer):
         if this.length > 0 then T else (T ! EmptyListError);
 };
 

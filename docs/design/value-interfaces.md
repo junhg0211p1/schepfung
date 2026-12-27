@@ -38,12 +38,12 @@
 
 ## 기본 타입의 계약 합성
 
-아래 표는 사용자가 제시한 합성 방향이다. `Self`는 각 계약의 수신자다.
+아래 표는 사용자가 제시한 합성 방향이다. `This`는 각 계약의 수신자다.
 
 | 선언 | 합성하려는 계약 |
 | --- | --- |
-| `NullType: Interface` | `Stringifiable`, `StrictEquatable<Self, Boolean>` |
-| `BooleanType: Interface` | `Andable<Self, Self>`, `Orable<Self, Self>`, `Invertible<Self>`, `Equatable<Self, Self>`, `StrictEquatable<Self, Self>`, `Stringifiable` |
+| `NullType: Interface` | `Stringifiable`, `StrictEquatable<This, Boolean>` |
+| `BooleanType: Interface` | `Andable<This, This>`, `Orable<This, This>`, `Invertible<This>`, `Equatable<This, This>`, `StrictEquatable<This, This>`, `Stringifiable` |
 | `IntegerType: Interface` | 다섯 산술 계약, 세 시프트 계약, `Intersectable`, `Unionable`, `Stringifiable` |
 | `FloatType: Interface` | 다섯 산술 계약, `Stringifiable` |
 | `NumeralType: Type` | `IntegerType \| FloatType` |

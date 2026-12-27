@@ -33,67 +33,33 @@ let process = function(): Integer {
 결점 없이 원래의 성공값 `a`를 가진다.
 [확정 근거](source-review.md#성공값을-결점-가능-타입에-담기)
 
-`T ! Error` 결과는 결점을 그 자리에서 처리하지 않고 같은 결점 타입의 변수에 저장할 수 있다. 이후 `result is InvalidValueError`처럼 오류 타입을 지정해 실제 결과가 그 오류 타입의 인스턴스인지 검사할 수 있다. 결점이 남은 결과를 성공 타입 `T`인 것으로 가정하는 연산은 허용하지 않는다 (§12, §26, 명세 검토 대화).
+`T ! Error` 결과를 같은 결점 가능 타입의 변수에 담거나, 복사하거나,
+그 타입을 받는 매개변수에 전달할 때는 `handle`이 필요 없다.
+성공값을 읽는 연산은 남을 수 있는 결점을 처리한 경로에서만 허용한다.
+[결점 결과의 보관과 읽기](source-review.md#함수-밖에서의-결점-보관과-읽기)
 
-함수 밖에서도 결점이 가능한 결과를 그대로 저장할 수 있다. 예를 들어 `parse()`의 반환 타입이 `Number ! Error`이면 `let parsed: Number ! Error = parse();`는 바깥 `handle` 없이 허용된다. 이후 `parsed + 1`처럼 성공값을 읽어 연산하는 곳에서 결점이 남아 있을 수 있으면, 적용 가능한 `handle`이 그 결점을 처리해야 한다. 처리할 핸들러가 없으면 그 읽기 시도가 컴파일 오류다. 타입 검사로 해당 경로에 결점이 남지 않음을 확인한 경우에는 성공값을 읽을 수 있다. [확정 근거](source-review.md#함수-밖에서의-결점-보관과-읽기)
-
-`Number ! Error`인 값을 같은 타입의 변수에 그대로 복사하거나 그 타입을 받는 매개변수에 전달할 때는 `handle`이 필요 없다. `is`는 결점이 가능한 결과 자체를 검사할 수 있다. 성공 타입에 정의된 연산을 적용하는 곳에서는 결점이 남아 있을 수 있는 경로를 처리해야 한다. 예를 들어 `Number`가 제공하는 `+`의 피연산자로 결점이 남을 수 있는 값을 사용하면, 결점을 처리할 방법이 없는 경로가 있는 경우 컴파일 오류다. [확정 근거](source-review.md#결점이-가능한-값의-복사와-인수-전달)
-
-```text
-let isErrorable = function(value: Number ! Error): Boolean {
-    return value is Error;
-};
-
-let parsed: Number ! Error = parse();
-let copied: Number ! Error = parsed;
-isErrorable(copied);
-```
-
-`parse()`가 `Error`를 반환했다면 마지막 호출의 결과는 `true`이고, `Number`를 반환했다면 `false`다.
+결점의 발생 여부를 검사하거나 결점 객체를 얻으려면 `handle`을
+사용한다. `result: Integer ! SomeError`에서 `result is SomeError`는
+거짓이다. 실제로 `SomeError`가 들어 있어도 `is`는 결점 목록을
+검사하지 않는다. `handle (errors: List<SomeError>)`는 그 타입에
+맞는 결점이 있을 때만 실행되며, 맞는 결점 전체를 목록으로 받는다.
+[결점은 handle로 검사](source-review.md#결점-검사와-검토-묶음-마무리)
 
 ```text
 let result: Integer ! InvalidValueError = Integer.from(input());
-print("입력 처리 결과를 확인합니다.");
-if result is InvalidValueError {
-    print("정수를 입력해야 합니다.");
-    quit;
+
+let number = result handle (_: List<InvalidValueError>) {
+    printLine("정수를 입력해야 합니다.") handle quit 1;
+    quit 1;
 };
 
-print(result);  // 이 경로에서 result의 타입은 Integer
+printLine(number) handle quit 1;
 ```
 
-§12의 `if number == InvalidValueError` 예제에서 결점 검사의 연산자를 `is`로 변경했다. 위 예에서는 유일하게 가능한 결점이 발생한 경로가 `quit`에서 끝난다. 따라서 이후에 도달하는 경로에서 `result`의 타입은 `Integer`다 (명세 검토 대화).
-
-결점이 여러 종류라면, 특정 결점에 해당하는 분기가 `quit`에서 끝난 뒤에는 그 결점만 이후 경로의 타입에서 제거된다. 여전히 발생할 수 있는 결점은 처리하거나 선언된 결점으로 전파해야 한다 (명세 검토 대화).
-
-```text
-let response: Response ! NotConnectedError, InvalidValueError = send(message);
-
-if response is NotConnectedError {
-    quit;
-};
-
-// 여기서 response의 타입은 Response ! InvalidValueError.
-if response is InvalidValueError {
-    quit;
-};
-
-print(response);  // 이 경로에서 response의 타입은 Response
-```
-
-오류의 상위 타입으로 검사하면 그 관계를 만족하는 결점도 분기에 포함된다. `InvalidValueError @ Error`처럼 가능한 결점이 모두 `Error`에 속하고 `if response is Error quit;`로 그 경로를 종료하면, 이후 경로에는 성공 타입만 남는다 (명세 검토 대화).
-
-```text
-let response: Response ! NotConnectedError = send(message);
-
-if response is NotConnectedError {
-    print(response);  // 이 경로에서 response는 NotConnectedError
-};
-```
-
-위 분기에서 `NotConnectedError`가 `Stringifiable`을 구현하면 오류 객체 자체를 `print`에 전달할 수 있다. 성공 타입과 남은 모든 오류 타입이 `Stringifiable`을 구현한다면, 분기 없이 결점 있는 결과를 `print`에 바로 전달할 수도 있다. 출력되는 것은 실제로 저장된 성공값 또는 오류 객체다. 출력 이후에도 저장된 값과 결점 타입은 유지된다 (명세 검토 대화).
-
-이 규칙은 `print`에 한정하지 않는다. 연산이 요구하는 인터페이스로 성공값과 남은 모든 오류를 읽고 처리할 수 있으면 결점 있는 결과를 그 연산에 전달할 수 있다. 이런 호출 후에 결과를 더 사용하지 않고 함수가 종료될 수 있다. 결과를 `return`으로 반환할 수도 있으며, 이 경우 남은 결점은 반환 타입에 포함된다. 명시적 반환 타입이 있으면 그 타입에 남은 결점을 선언해야 한다 (명세 검토 대화).
+`InvalidValueError`가 발생한 경로는 핸들러에서 종료하므로, 다음
+문장에 도달하면 `number`의 성공 타입은 `Integer`다. 결점이
+여럿이면 핸들러가 선택한 결점만 처리하며, 남은 결점은 다른
+핸들러에서 처리하거나 선언된 결점으로 전파한다.
 
 결점 있는 결과를 변수에 저장한 뒤 한 번도 사용하지 않고 버리는 것도 허용한다. 그런 지역 결과를 반환하지 않으면, 그 지역 결과의 결점이 함수 밖으로 전파되지는 않는다. 함수는 반환 타입에서 `!`로 밖에 전달하는 결점을 표현하며, 모듈은 초기화에서 가져오는 쪽으로 전파하는 결점을 `causes`로 선언한다 (명세 검토 대화). [가져오기 결점](modules.md#가져오기-결점)
 
@@ -190,6 +156,60 @@ Core 1에서 `value handle fallback`은 결점이 발생했을 때만 대체식�
 `recover()`가 새로 반환하는 `ReadError`도 처리할 수 있다.
 [두 번째 일괄 승인 근거](source-review.md#core-1-두-번째-일괄-검토-결과)
 
+### 프로세스 명령행 인수
+
+`process::argv()`는 호출 이름을 첫 항목으로 포함하는 읽기 전용
+`List<Bytes>`다. 직접 실행에서는 실행 환경이 전달한 `argv[0]`을
+그대로 사용한다. 예를 들어 `./a.out`으로 호출하면 첫 항목은 그
+호출 이름의 바이트다. 실행기를 통할 때는 실행 대상 파일 경로를
+사용자가 넘긴 표기 그대로 첫 항목으로 사용한다. 예를 들어
+`schepfung run ./a.schepf --`의 첫 항목은 `./a.schepf`다.
+
+실행기의 옵션은 실행 대상 파일 경로 앞에서 처리한다. 예를 들어
+`schepfung run --help`의 `--help`는 실행기 옵션이다. 파일 경로 뒤의
+인수는 모두 프로그램에 전달하므로 `schepfung run ./a.schepf --help`의
+`--help`는 프로그램의 첫 인수다.
+[137–138번 승인](source-review.md#실행기-인수-경계-137138)
+
+`process::args()`는 첫 프로그램 인수부터 읽기 전용
+`List<String>`을 제공한다. 실행 파일 이름과 실행기가 소비하는
+옵션은 포함하지 않는다. 순서와 빈 인수를 보존하며 인수가 없으면
+빈 목록을 반환한다. 여러 번 호출해도 인수는 소비되지 않는다.
+
+문자열 디코딩에 실패하면 `InvalidUTF8Error`에 인수의 위치와 인수
+안의 바이트 오프셋을 담아 전달한다. `process::argsBytes()`는
+같은 인수를 읽기 전용 `List<Bytes>`로 얻는 경로다. 진입 모듈 본문에서
+명시적으로 이 함수들을 호출할 수 있다. `main` 인수 자동 주입은
+사용하지 않는다.
+
+옵션 해석은 프로그램이 담당한다. 인수 조회 함수에서
+`--`나 `-x`를 옵션으로 해석하지 않는다. 예를 들어
+`./a.out -- -x "" --`의 `argv()`는 문자열로 표시하면
+`["./a.out", "--", "-x", "", "--"]`이고, `args()`는
+`["--", "-x", "", "--"]`다.
+[argv와 args 승인](source-review.md#argv와-args의-조회-범위-확정)
+
+프로그램에 이미 전달된 인수의 `--`는 일반 문자열 데이터다.
+뒤에 하이픈으로 시작하는 인수나 빈 인수가 와도 그대로 보존한다.
+`InvalidUTF8Error.argumentIndex: Natural | Null`은 명령행에서
+0 기반 인수 번호를, 줄 입력에서는 `null`을 담는다. 첫
+디코딩 실패에는 해당 인수의 바이트 오프셋을 제공하며 부분 목록을
+성공값으로 반환하지 않는다. 원시 인수는 디코딩 실패 뒤에도
+조회할 수 있다. 프로그램 인수는 실행 중에 읽고, 같은 실행의
+모듈 복사본들은 같은 인수 목록을 읽는다.
+공개 반환 타입은 각각 `List<String> ! InvalidUTF8Error`와
+`List<Bytes>`다. 바이트 조회에서는 UTF-8 디코딩을 시도하지 않는다.
+두 API는 실행 환경에서 전달한 인수를 읽는다. 다른 스코프로 목록을
+넘겨도 원래 인수 목록은 읽기 전용이다. 실행기가 자체 옵션을 처리하는
+경우 자체 구분자만 소비하고 프로그램에 배정한 인수를 순서대로 전달한다.
+
+표준 검증 사례에는 인수 없음, 빈 문자열 한 건, 공백을 포함한 한 건과
+공백으로 구분된 두 건, 프로그램에 전달된 `--` 및 실제 따옴표 문자가
+포함된다.
+[129–136번 승인](source-review.md#core-1-명령행-전달의-후속-승인)
+[후속 승인](source-review.md#명령행-인수의-프로그램-경계와-셸-따옴표)
+[113–120번 승인](source-review.md#프로세스-인수-계약-확정)
+
 ### 종료 상태
 
 `quit 식;`은 `Byte` 값을 종료 상태로 받는다. `quit;`은 종료 상태를 생략한
@@ -269,16 +289,28 @@ quit exitCode() handle (_: StatusError) {
 상태를 제공할 의무가 없다.
 [확정 근거](source-review.md#상태-식에-성공값이-없는-경우)
 
+상태 식이 성공값과 결점을 함께 제공해도 종료 상태를 사용하려면
+남은 결점을 처리해야 한다. 핸들러가 새 `Byte`를 산출하면 기존
+상태를 그 값으로 대체한다. 예를 들어 `exitCode()`가
+`2u8 ! StatusError::new(...)`를 반환하면
+`quit exitCode() handle (_: StatusError) { yield 5; };`는 상태 5로
+종료한다. 같은 결점을 `keep;`으로 처리하면 상태 2를 사용한다.
+이후 정리에서 새로 발생한 결점에는 일반 종료 정리 규칙을 적용한다.
+
 종료 과정은 안쪽 스코프부터 바깥 스코프까지 자동 정리를 모두 시도한다.
 한 스코프에서 실패해도 다른 스코프의 정리를 계속한다. 정리를 마친 뒤
 실패한 스코프마다 [`ScopeExit`](io.md#자동-닫기-결점) 객체 하나를
 보존해 실제 스코프 종료 순서대로 종료 핸들러에 전달한다.
+정리 핸들러가 `Byte`를 산출하면 기존 종료 상태를 대체한다.
+값을 산출하지 않고 끝나면 기존 상태를 사용한다. 정리 결점 처리나
+상태 변경으로 이미 시도한 정리를 자동 재시도하지 않는다.
+[177–184번 확정](source-review.md#종료와-입출력-결점-확정)
 
 처리되지 않은 정리 결점이 남아도 실행 환경에 돌려주는 종료 상태는
 원래 상태다. 원래 상태가 0이면 그대로 0이다. 컴파일러가 해당 종료
 경로에서 정리 결점이 처리되지 않고 남을 수 있다고 판단하면 해당
 `quit` 위치에 경고 한 건을 내고, 남을 수 있는 `ScopeExit` 타입을
-표시한다. [네 번째 일괄 검토 결과](source-review.md#core-1-네-번째-일괄-검토-결과) [세 번째 일괄 승인 근거](source-review.md#core-1-세-번째-일괄-검토-결과)
+표시한다. 이 경고에 대응하는 런타임 표준 오류 출력은 요구하지 않는다. [네 번째 일괄 검토 결과](source-review.md#core-1-네-번째-일괄-검토-결과) [세 번째 일괄 승인 근거](source-review.md#core-1-세-번째-일괄-검토-결과)
 
 본문을 생략한 `handle;`은 처리 대상 결점이 발생했을 때
 `null`을 대체값으로 제공한다. 결점이 없으면 원래 결과를 유지한다.
@@ -661,8 +693,5 @@ let outer = scope recovery {
 
 ## 미해결 문제
 
-- `exit`의 문법과 타입, `quit`의 종료 단위.
-- 종료 상태가 이미 있는 정리 결점 경로까지 포함해 `quit` 핸들러의 결과를
-  일반적인 `Byte` 계약으로 표현할 수 있는지는 미정이다. 정리 결점만 처리한
-  핸들러가 값 없이 끝나면 기존 상태로 종료를 계속한다.
-- 전용 `try/catch`는 선호하지 않았지만 모든 처리 문법의 구체적 경계는 남았다 (§12–14).
+- 별도의 `exit` 문법은 후속 범위다.
+- Core 1에는 별도의 `try/catch`를 두지 않는다. [연산자와 처리 구문 승인](source-review.md#비교-결합과-처리-구문-확정)
