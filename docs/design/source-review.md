@@ -5675,3 +5675,15 @@ I/O 결점 반환을 core-1_1 커밋으로 보존하고 후속 구현을 진행�
 완료까지 각 구현 단계의 [Core 1 진행률](../core/1.0.md#구현-진행률)을
 추정치로 보고한다. 기능 묶음의 상태를 기준으로 삼고 테스트 통과 수와
 별도로 표시한다.
+
+### Core 1 printLine의 초기 구현
+
+[사용자 발화](codex-turns.md#turn-core-1_3-printline)에 따라
+한 줄 결점 복구를 core-1_3 커밋으로 보존한 뒤 구현을 이어갔다.
+`printLine`은 기존 String, Integer32, Byte, Boolean, Null 및 현재
+지원하는 널 가능 값을 출력한다. 표준 출력, 표준 오류 및 쓰기 가능한
+파일을 지원하고, 본문과 LF 쓰기에서 실패한 경우 `WriteError`를
+전달한다. 명명된 content 및 stream 인수는 이 내장 호출에 구현했다.
+사용자 정의 Stringifiable 디스패치, print 개행 변경 및 inputLine은
+후속 범위다. [정의](io.md#core-1-문자열-출력) ·
+[구현 진행률](../core/1.0.md#구현-진행률)

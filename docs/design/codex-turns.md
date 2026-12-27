@@ -22172,3 +22172,16 @@ schc.schepf를 빌드한 컴파일러가 직접 파일 컴파일 옵션을 처�
 비중으로 계산하는 현재 기준과 추정치 35%를 표준 초안에 기록했다.
 
 </details>
+
+<a id="turn-core-1_3-printline"></a>
+
+<details>
+<summary>172. core-1_3 커밋과 printLine 구현</summary>
+
+**사용자 발화** · ㅇㅋ. core-1_3으로 커밋하고 후속 구현해줘
+
+**최종 응답 요지** · 앞 단계의 결점 복구 구현을 core-1_3 이름으로
+커밋했다. 다음 단계에서 printLine, 쓰기 스트림, WriteError를
+연결하고 검증했다. Core 1 진행률과 남은 출력·입력 범위를 알렸다.
+
+</details>

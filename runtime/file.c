@@ -124,7 +124,7 @@ struct sch_file_owner *sch_file_scope_mark(void)
 
 /* Core String stores a scalar count followed by one i32 cell per UTF-8 byte.
  * The compiler validates UTF-8 when building a String. */
-int sch_file_open_core_string(const int32_t *text, int access, int existence, int mode)
+static size_t core_string_byte_count(const int32_t *text)
 {
     size_t length = 0;
     const int32_t *bytes = text + 1;
@@ -132,6 +132,13 @@ int sch_file_open_core_string(const int32_t *text, int access, int existence, in
         int32_t head = bytes[length];
         length += head < 0x80 ? 1 : head < 0xe0 ? 2 : head < 0xf0 ? 3 : 4;
     }
+    return length;
+}
+
+int sch_file_open_core_string(const int32_t *text, int access, int existence, int mode)
+{
+    size_t length = core_string_byte_count(text);
+    const int32_t *bytes = text + 1;
 
     char *path = malloc(length + 1);
     struct sch_file_owner *owner = malloc(sizeof *owner);
@@ -196,6 +203,30 @@ int sch_file_write_core_byte(int descriptor, int byte)
         descriptor = STDERR_FILENO;
     }
     return sch_file_write_byte(descriptor, (uint8_t)byte);
+}
+
+int sch_file_print_core_line(int descriptor, const int32_t *text)
+{
+    if (text != NULL) {
+        size_t length = core_string_byte_count(text);
+        for (size_t index = 0; index < length; ++index) {
+            int error = sch_file_write_core_byte(descriptor, text[index + 1]);
+            if (error != 0) return error;
+        }
+    }
+    return sch_file_write_core_byte(descriptor, '\n');
+}
+
+int sch_file_print_core_integer_line(int descriptor, int32_t value)
+{
+    char text[16];
+    int length = snprintf(text, sizeof text, "%d", (int)value);
+    if (length < 0 || (size_t)length >= sizeof text) return EIO;
+    for (int index = 0; index < length; ++index) {
+        int error = sch_file_write_core_byte(descriptor, (unsigned char)text[index]);
+        if (error != 0) return error;
+    }
+    return sch_file_write_core_byte(descriptor, '\n');
 }
 
 struct sch_file_owner *sch_file_scope_release(struct sch_file_owner *mark)

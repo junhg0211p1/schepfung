@@ -39,6 +39,8 @@ struct sch_file_owner;
 struct sch_file_owner *sch_file_scope_mark(void);
 int sch_file_open_core_string(const int32_t *text, int access, int existence, int mode);
 int sch_file_write_core_byte(int descriptor, int byte);
+int sch_file_print_core_line(int descriptor, const int32_t *text);
+int sch_file_print_core_integer_line(int descriptor, int32_t value);
 struct sch_file_owner *sch_file_scope_release(struct sch_file_owner *mark);
 void sch_file_free_failures(struct sch_file_owner *failures);
 void sch_file_retain_failures(struct sch_file_owner *failures);

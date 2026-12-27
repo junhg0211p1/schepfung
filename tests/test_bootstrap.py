@@ -346,6 +346,49 @@ class BootstrapTests(unittest.TestCase):
             )
             self.assertEqual((invalid.returncode, invalid.stdout), (1, b""))
 
+    def test_core1_print_line_streams_and_errors(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "lines.schepf"
+            program = directory / "lines"
+            source.write_text(r"""
+                printLine() handle quit 7;
+                printLine("한글\0😎") handle quit 7;
+                printLine(-2147483648) handle quit 7;
+                printLine(if false then true) handle quit 7;
+                printLine(false, stream: io::stderr()) handle quit 8;
+                printLine(stream: io::stderr(), content: "named",) handle quit 8;
+                printLine(stream: io::stderr(), "positional") handle quit 8;
+                printLine(stream: io::stderr()) handle quit 8;
+                scope {
+                    let file = File::openWrite("lines.txt") handle quit 1;
+                    printLine("file", file) handle quit 1;
+                } handle quit 1;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            result = subprocess.run([program], cwd=directory, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "\n한글\0😎\n-2147483648\nnull\n".encode())
+            self.assertEqual(result.stderr, b"false\nnamed\npositional\n\n")
+            self.assertEqual((directory / "lines.txt").read_bytes(), b"file\n")
+
+            with source.open("rb") as closed_output:
+                result = subprocess.run([program], stdout=closed_output, stderr=subprocess.PIPE, timeout=30)
+                self.assertEqual((result.returncode, result.stderr), (7, b""))
+
+            for invalid in (
+                b'printLine(content: "x", content: "y");',
+                b'printLine(stream: io::stdin());',
+                b'printLine("x", unknown: io::stdout());',
+                b'let result = compile printLine("x");',
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
