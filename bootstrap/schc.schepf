@@ -96,6 +96,7 @@ let TOKEN_OTHERWISE = compile 348;
 let TYPE_NULL_READ_RESULT = compile 349;
 let TYPE_NULL_READ_WRITE_RESULT = compile 350;
 let TYPE_NULL_WRITE_PACKED_RESULT = compile 351;
+let TOKEN_COALESCE = compile 352;
 
 let STANDARD_INPUT = compile 0;
 let STANDARD_OUTPUT = compile 1;
@@ -150,8 +151,8 @@ let NODE_THIRD = compile 4;
 let NODE_NEXT = compile 5;
 let NODE_SIZE = compile 6;
 let AST_BASE = compile 131104;
-let AST_ARENA_CAPACITY = compile 360000;
-let AST_TABLE_CAPACITY = compile 38150;
+let AST_TABLE_CAPACITY = compile 52000;
+let AST_ARENA_CAPACITY = compile AST_BASE + NODE_SIZE * AST_TABLE_CAPACITY;
 
 // Type encodings for named, borrowed, growable, and nullable values.
 let ANNOTATION_NAME_BASE = compile 100000;
@@ -201,12 +202,13 @@ let EVAL_BUFFER_DATA = compile 2;
 
 // Expression binding powers, from weakest to strongest.
 let PRECEDENCE_ASSIGNMENT = compile 1;
-let PRECEDENCE_OR = compile 2;
-let PRECEDENCE_AND = compile 3;
-let PRECEDENCE_COMPARISON = compile 4;
-let PRECEDENCE_ADDITIVE = compile 5;
-let PRECEDENCE_MULTIPLICATIVE = compile 6;
-let PRECEDENCE_PREFIX = compile 7;
+let PRECEDENCE_COALESCE = compile 2;
+let PRECEDENCE_OR = compile 3;
+let PRECEDENCE_AND = compile 4;
+let PRECEDENCE_COMPARISON = compile 5;
+let PRECEDENCE_ADDITIVE = compile 6;
+let PRECEDENCE_MULTIPLICATIVE = compile 7;
+let PRECEDENCE_PREFIX = compile 8;
 
 // Internal categories for compile-time diagnostics.
 let ERROR_RESOURCE_LIMIT = compile 1;
@@ -539,6 +541,7 @@ let classifyName = function(source: &GrowBuffer<Integer32>, start: Integer32, si
 
 let punctuation = function(byte: Integer32, next: Integer32): Integer32 {
     if byte == b':' && next == b':' { return TOKEN_QUALIFIER; };
+    if byte == b'?' && next == b'?' { return TOKEN_COALESCE; };
     if (byte == b'&') && (next == b'&') { return TOKEN_AND; };
     if (byte == b'|') && (next == b'|') { return TOKEN_OR; };
     if (byte == b'<') && (next == b'=') { return TOKEN_LESS_EQUAL; };
@@ -718,7 +721,7 @@ let tokenize = function(source: &GrowBuffer<Integer32>,
                 kind = punctuation(byte, next);
                 if kind == 0 { reject(&source, start, ERROR_LEXER); };
                 offset = offset + 1;
-                if (TOKEN_AND <= kind && kind <= TOKEN_GREATER_EQUAL) || kind == TOKEN_EQUAL || kind == TOKEN_QUALIFIER {
+                if (TOKEN_AND <= kind && kind <= TOKEN_GREATER_EQUAL) || kind == TOKEN_EQUAL || kind == TOKEN_QUALIFIER || kind == TOKEN_COALESCE {
                     offset = offset + 1;
                 };
             };
@@ -944,6 +947,7 @@ let appendNode = function(mem: &Buffer, head: Integer32, tail: Integer32, node: 
 
 let precedence = function(kind: Integer32): Integer32 {
     if (kind == b'=') { return PRECEDENCE_ASSIGNMENT; };
+    if kind == TOKEN_COALESCE { return PRECEDENCE_COALESCE; };
     if kind == TOKEN_OR || kind == TOKEN_NOR { return PRECEDENCE_OR; };
     if kind == TOKEN_AND || kind == TOKEN_NAND { return PRECEDENCE_AND; };
     if (kind == b'<') || (kind == b'>') || (kind == TOKEN_LESS_EQUAL) || (kind == TOKEN_GREATER_EQUAL)
@@ -1093,7 +1097,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             let operator = advance(parser);
             let power = precedence(tokens[operator].kind);
             hold rightMinimum: *Integer32 = power + 1;
-            if (tokens[operator].kind == b'=') { rightMinimum = power; };
+            if tokens[operator].kind == b'=' || tokens[operator].kind == TOKEN_COALESCE { rightMinimum = power; };
             let right = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_EXPRESSION, rightMinimum, depth + 1);
             left = addNode(&source, &mem, parser, &syntax, &tokens, NODE_BINARY, operator, left, right, 0);
         };
@@ -3088,6 +3092,11 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         let left = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
             first, EVAL_VALUE, depth + 1);
         if left.flow !== 0 { return left; };
+        if operator == TOKEN_COALESCE {
+            if left.typeCode !== TOKEN_NULL { return left; };
+            return evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
+                second, EVAL_VALUE, depth + 1);
+        };
         if precedence(operator) == PRECEDENCE_AND || precedence(operator) == PRECEDENCE_OR {
             if left.typeCode !== TOKEN_BOOLEAN { reject(&source, offset, ERROR_TYPE); };
             let invert = operator == TOKEN_NAND || operator == TOKEN_NOR;
@@ -4817,6 +4826,50 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         };
         let left = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows, &assignments, &evalHeap, first, EMIT_VALUE, depth + 1, 0);
         if left.typeCode == TYPE_NO_FLOW { return left; };
+        if kind == TOKEN_COALESCE {
+            let leftType = left.typeCode;
+            if leftType == TOKEN_NULL {
+                return emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows, &assignments, &evalHeap,
+                    second, mode, depth + 1, expected);
+            };
+            if isNullIOResult(leftType) || isNumberResult(leftType) || hasScopeError(leftType)
+                    || leftType == TYPE_READ_RESULT || leftType == TYPE_FILE_READ_RESULT
+                    || leftType == TYPE_WRITE_RESULT || isOpenResult(leftType) || isOptionalFile(leftType)
+                    || isOwnedFile(leftType) {
+                reject(&source, tokens[token].byteOffset, ERROR_TYPE);
+            };
+            if !isNullable(leftType) { return left; };
+
+            let baseType = leftType - NULLABLE_TYPE_BASE;
+            beginFlow(&mem, &output, codegen, &flows, node, 0);
+            let bindingBase = beginAssignmentJoin(codegen, &flows, node);
+            let success = freshId(codegen);
+            let fallback = freshId(codegen);
+            let present = extractCell(&mem, &output, codegen, leftType, left.registerId, 0);
+            appendBytes(&output, b"  br i1 ");
+            emitRegister(&output, present);
+            appendBytes(&output, b", label ");
+            emitLabelRef(&output, success);
+            appendBytes(&output, b", label ");
+            emitLabelRef(&output, fallback);
+            emitByte(&output, b'\n');
+
+            emitLabel(&mem, &output, codegen, success);
+            let payload = extractCell(&mem, &output, codegen, leftType, left.registerId, 1);
+            addResult(&source, &mem, &output, codegen, &bindings, &flows, &assignments,
+                node, node, emitted(baseType, payload), tokens[token].byteOffset);
+
+            emitLabel(&mem, &output, codegen, fallback);
+            let replacement = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows, &assignments, &evalHeap,
+                second, EMIT_VALUE, depth + 1, baseType);
+            if replacement.typeCode !== TYPE_NO_FLOW {
+                addResult(&source, &mem, &output, codegen, &bindings, &flows, &assignments,
+                    node, second, replacement, tokens[token].byteOffset);
+            };
+            (*codegen).bindingEnd = bindingBase;
+            finishAssignmentJoin(&source, &mem, codegen, &tokens, &bindings, &flows, &assignments, node);
+            return finishFlow(&source, &mem, &output, codegen, &tokens, &flows, node, mode == EMIT_DISCARD, false);
+        };
         if precedence(kind) == PRECEDENCE_AND || precedence(kind) == PRECEDENCE_OR {
             let invert = kind == TOKEN_NAND || kind == TOKEN_NOR;
             requireType(&source, left, TOKEN_BOOLEAN, tokens[mem[first + NODE_TOKEN]].byteOffset);

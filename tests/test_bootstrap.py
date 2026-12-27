@@ -247,6 +247,45 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual((undeclared.returncode, undeclared.stdout), (1, b""))
             self.assertIn(b"error:", undeclared.stderr)
 
+    def test_core1_null_coalescing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "coalesce.schepf"
+            program = directory / "coalesce"
+            source.write_text("""
+                let mark = function(value: Integer32): Integer32 {
+                    print(value);
+                    return value;
+                };
+                print((if true then mark(11)) ?? mark(90));
+                print((if false then mark(91)) ?? mark(12));
+                print(null ?? null ?? 13);
+                print(false ?? false || true);
+                print(compile (null ?? 14));
+                print(compile (15 ?? (1 / 0)));
+                hold value = 0;
+                value = (if false then 1) ?? 16;
+                print(value);
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program), b"11\n11\n12\n12\n13\nfalse\n14\n15\n16\n")
+
+            source.write_text("""
+                let input = io::stdin().readByte() handle (_: ReadError) quit 9;
+                let value: Byte = input ?? 65;
+                io::stdout().writeByte(value) handle quit 8;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b""), b"A")
+            self.assertEqual(self.run_checked(program, input=b"\x00"), b"\x00")
+            with (directory / "bad-input").open("wb") as bad_input:
+                failed = subprocess.run(
+                    [program], stdin=bad_input, capture_output=True, timeout=30,
+                )
+                self.assertEqual((failed.returncode, failed.stdout, failed.stderr), (9, b"", b""))
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
