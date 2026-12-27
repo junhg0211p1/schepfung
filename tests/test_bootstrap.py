@@ -156,7 +156,7 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual(result.stdout, b"")
                     self.assertIn(b"error:", result.stderr)
 
-    def test_core1_copy_handles_read_errors_without_matching_defects(self):
+    def test_core1_copy_returns_read_and_write_errors(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             compiler = directory / "schc"
@@ -208,6 +208,44 @@ class BootstrapTests(unittest.TestCase):
                     [program], stdin=bad_input, capture_output=True, timeout=30,
                 )
                 self.assertEqual((recovered.returncode, recovered.stdout, recovered.stderr), (0, b"A", b""))
+
+            source.write_text("""
+                let write = function(output: &Writable): Null ! WriteError {
+                    let byte: Byte = 65;
+                    return output.writeByte(byte);
+                };
+                let copyOne = function(input: &Readable, output: &Writable):
+                        Null ! WriteError, ReadError {
+                    input.readByte() handle (error: ReadError) { return error; };
+                    return write(output);
+                };
+                let result = copyOne(io::stdin(), io::stdout()) handle (_: ReadError) {
+                    yield null;
+                };
+                result handle (_: WriteError) quit 8;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            with (directory / "bad-input").open("wb") as bad_input:
+                recovered = subprocess.run(
+                    [program], stdin=bad_input, capture_output=True, timeout=30,
+                )
+                self.assertEqual((recovered.returncode, recovered.stdout, recovered.stderr), (0, b"", b""))
+            with (directory / "input.bin").open("rb") as bad_output:
+                failed = subprocess.run(
+                    [program], input=b"B", stdout=bad_output, stderr=subprocess.PIPE, timeout=30,
+                )
+                self.assertEqual((failed.returncode, failed.stderr), (8, b""))
+
+            undeclared = subprocess.run(
+                [compiler], input=b"""
+                    let copy = function(): Null ! ReadError {
+                        let value: Byte = 65;
+                        return io::stdout().writeByte(value);
+                    };
+                """, capture_output=True, timeout=30,
+            )
+            self.assertEqual((undeclared.returncode, undeclared.stdout), (1, b""))
+            self.assertIn(b"error:", undeclared.stderr)
 
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:

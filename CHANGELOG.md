@@ -4,6 +4,7 @@
 
 - 부트스트랩에서 `if … then`, `while … do`, 빈 조건문·반복문 본문을 지원하고 모호한 중첩 `else`를 거부한다. 기존 타입 분기 `match getType(...)`에는 식·빈 `then` 분기와 `otherwise`를 추가했다. 이전 소스로 계속 셀프호스팅할 수 있도록 기존 표현식 분기 표기는 이 단계에서 계속 받는다.
 - 바이트 읽기 결과를 `handle`로 처리하면 정상 바이트와 EOF를 담는 값이 남는다. 이 값은 널 비교와 타입 분기에 사용할 수 있다. [읽기 결점 처리 복사 예제](examples/core1/copy-handle.schepf)
+- 단일 파일 복사 함수에서 `Null ! ReadError, WriteError`를 반환하고 호출자의 타입별 `handle`에서 결점을 나누어 처리할 수 있다. 처리 대상이 아닌 결점은 뒤의 핸들러에 전달한다.
 
 - `schc SOURCE.schepf`로 `a.out`을 만들고 `--emit-llvm`으로 `a.ll`을 쓰는 네이티브 컴파일러의 명령행 옵션을 추가했다. `-o`와 `--output`으로 출력 경로를 바꿀 수 있다. [현재 실행 안내](README.md#현재-컴파일러-실행)
 
