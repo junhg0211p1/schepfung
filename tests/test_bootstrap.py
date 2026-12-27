@@ -286,6 +286,66 @@ class BootstrapTests(unittest.TestCase):
                 )
                 self.assertEqual((failed.returncode, failed.stdout, failed.stderr), (9, b"", b""))
 
+    def test_core1_inline_defect_handlers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "recover.schepf"
+            program = directory / "recover"
+            for handler in ("!! fallback()", "handle (_: ReadError) fallback()"):
+                with self.subTest(handler=handler):
+                    source.write_text("""
+                        let fallback = function(): Byte {
+                            writeErrorByte(82);
+                            let byte: Byte = 65;
+                            return byte;
+                        };
+                        let byte = io::stdin().readByte() HANDLER;
+                        match getType(byte) {
+                            Byte then io::stdout().writeByte(byte) handle quit 8,
+                            Null then,
+                        };
+                    """.replace("HANDLER", handler))
+                    self.run_checked(compiler, "-o", program, source)
+                    self.assertEqual(self.run_checked(program, input=b"\x00"), b"\x00")
+                    self.assertEqual(self.run_checked(program, input=b""), b"")
+                    with (directory / "bad-input").open("wb") as bad_input:
+                        recovered = subprocess.run(
+                            [program], stdin=bad_input, capture_output=True, timeout=30,
+                        )
+                        self.assertEqual((recovered.returncode, recovered.stdout, recovered.stderr), (0, b"A", b"R"))
+
+            source.write_text("""
+                let byte = readByte() handle;
+                print(byte);
+                print(1 !! (1 / 0));
+                print(compile (2 !! (1 / 0)));
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b""), b"null\n1\n2\n")
+            with (directory / "bad-input").open("wb") as bad_input:
+                recovered = subprocess.run(
+                    [program], stdin=bad_input, capture_output=True, timeout=30,
+                )
+                self.assertEqual((recovered.returncode, recovered.stdout, recovered.stderr), (0, b"null\n1\n2\n", b""))
+
+            source.write_text("""
+                let byte: Byte = 65;
+                io::stdout().writeByte(byte) !! null;
+                writeErrorByte(82);
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            with source.open("rb") as bad_output:
+                recovered = subprocess.run([program], stdout=bad_output, stderr=subprocess.PIPE, timeout=30)
+                self.assertEqual((recovered.returncode, recovered.stderr), (0, b"R"))
+
+            invalid = subprocess.run(
+                [compiler], input=b"let byte = readByte() !! (_: ReadError) 65;",
+                capture_output=True, timeout=30,
+            )
+            self.assertEqual((invalid.returncode, invalid.stdout), (1, b""))
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
@@ -943,13 +1003,18 @@ match getType(next) {
                 b"0\n1\n2\ntrue\ntrue\nfalse\n99\ntrue\n99\ntrue\n"
                 b"true\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\n2\n",
             )
-            for source in (b"print(1 != 2);", b"print(!!true);", b"print(1 !!= 2);"):
+            for source in (b"print(1 != 2);", b"print(1 !!= 2);"):
                 with self.subTest(source=source):
                     rejected = subprocess.run(
                         [compiler], input=source, capture_output=True, check=False, timeout=30,
                     )
                     self.assertEqual((rejected.returncode, rejected.stdout), (1, b""))
                     self.assertIn(b"invalid character", rejected.stderr)
+            rejected = subprocess.run(
+                [compiler], input=b"print(!!true);", capture_output=True, check=False, timeout=30,
+            )
+            self.assertEqual((rejected.returncode, rejected.stdout), (1, b""))
+            self.assertIn(b"syntax error", rejected.stderr)
 
     def test_statement_termination_and_discard(self):
         with tempfile.TemporaryDirectory() as temp:

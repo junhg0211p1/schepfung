@@ -97,6 +97,7 @@ let TYPE_NULL_READ_RESULT = compile 349;
 let TYPE_NULL_READ_WRITE_RESULT = compile 350;
 let TYPE_NULL_WRITE_PACKED_RESULT = compile 351;
 let TOKEN_COALESCE = compile 352;
+let TOKEN_FALLBACK = compile 353;
 
 let STANDARD_INPUT = compile 0;
 let STANDARD_OUTPUT = compile 1;
@@ -540,6 +541,7 @@ let classifyName = function(source: &GrowBuffer<Integer32>, start: Integer32, si
 };
 
 let punctuation = function(byte: Integer32, next: Integer32): Integer32 {
+    if byte == b'!' && next == b'!' { return TOKEN_FALLBACK; };
     if byte == b':' && next == b':' { return TOKEN_QUALIFIER; };
     if byte == b'?' && next == b'?' { return TOKEN_COALESCE; };
     if (byte == b'&') && (next == b'&') { return TOKEN_AND; };
@@ -715,13 +717,13 @@ let tokenize = function(source: &GrowBuffer<Integer32>,
                 offset = offset + 2;
                 if kind !== TOKEN_NOT_LESS && kind !== TOKEN_NOT_GREATER { offset = offset + 1; };
             } else {
-                if byte == b'!' && (next == b'!' || next == b'=') {
+                if byte == b'!' && (next == b'=' || (next == b'!' && byteAt(&source, offset + 2) == b'=')) {
                     reject(&source, start, ERROR_LEXER);
                 };
                 kind = punctuation(byte, next);
                 if kind == 0 { reject(&source, start, ERROR_LEXER); };
                 offset = offset + 1;
-                if (TOKEN_AND <= kind && kind <= TOKEN_GREATER_EQUAL) || kind == TOKEN_EQUAL || kind == TOKEN_QUALIFIER || kind == TOKEN_COALESCE {
+                if (TOKEN_AND <= kind && kind <= TOKEN_GREATER_EQUAL) || kind == TOKEN_EQUAL || kind == TOKEN_QUALIFIER || kind == TOKEN_COALESCE || kind == TOKEN_FALLBACK {
                     offset = offset + 1;
                 };
             };
@@ -1102,12 +1104,13 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             left = addNode(&source, &mem, parser, &syntax, &tokens, NODE_BINARY, operator, left, right, 0);
         };
         if minimum == PRECEDENCE_ASSIGNMENT {
-            while current(parser, &tokens) == TOKEN_HANDLE {
+            while current(parser, &tokens) == TOKEN_HANDLE || current(parser, &tokens) == TOKEN_FALLBACK {
                 let handler = advance(parser);
+                let shorthand = tokens[handler].kind == TOKEN_FALLBACK;
                 hold errorName: *Integer32 = 0;
                 hold causeName: *Integer32 = 0;
                 hold parameter: *Integer32 = 0;
-                if accept(parser, &tokens, b'(') > 0 {
+                if !shorthand && accept(parser, &tokens, b'(') > 0 {
                     parameter = expect(&source, parser, &tokens, TOKEN_IDENTIFIER);
                     expect(&source, parser, &tokens, b':');
                     errorName = accept(parser, &tokens, TOKEN_READ_ERROR);
@@ -1122,14 +1125,27 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
                     let next = current(parser, &tokens);
                     hold status: *Integer32 = 0;
                     if next !== b';' && next !== b')' && next !== b']' && next !== b'}' && next !== b','
-                            && next !== TOKEN_HANDLE && next !== TOKEN_ELSE && next !== TOKEN_END {
+                            && next !== TOKEN_HANDLE && next !== TOKEN_FALLBACK && next !== TOKEN_ELSE && next !== TOKEN_END {
                         status = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_EXPRESSION, PRECEDENCE_ASSIGNMENT + 1, depth + 1);
                     };
                     let contract = addNode(&source, &mem, parser, &syntax, &tokens, NODE_HANDLER, parameter, status, errorName, causeName);
                     left = addNode(&source, &mem, parser, &syntax, &tokens, NODE_HANDLE_QUIT, handler, left, contract, 0);
                 } else {
-                    if parameter == 0 { reject(&source, tokens[handler].byteOffset, ERROR_SYNTAX); };
-                    let body = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_BLOCK, PRECEDENCE_ASSIGNMENT, depth + 1);
+                    let next = current(parser, &tokens);
+                    hold body: *Integer32 = 0;
+                    if !shorthand && next == b'{' {
+                        body = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_BLOCK, PRECEDENCE_ASSIGNMENT, depth + 1);
+                    } else {
+                        hold fallback: *Integer32 = 0;
+                        if shorthand || !(next == b';' || next == b')' || next == b']' || next == b'}'
+                                || next == b',' || next == TOKEN_HANDLE || next == TOKEN_FALLBACK
+                                || next == TOKEN_ELSE || next == TOKEN_END) {
+                            let value = parseNode(&source, &mem, parser, &syntax, &tokens,
+                                PARSE_EXPRESSION, PRECEDENCE_ASSIGNMENT + 1, depth + 1);
+                            fallback = addNode(&source, &mem, parser, &syntax, &tokens, TOKEN_YIELD, handler, value, 0, 0);
+                        };
+                        body = addNode(&source, &mem, parser, &syntax, &tokens, NODE_BLOCK, handler, fallback, 0, 0);
+                    };
                     let contract = addNode(&source, &mem, parser, &syntax, &tokens, NODE_HANDLER, parameter, body, errorName, causeName);
                     left = addNode(&source, &mem, parser, &syntax, &tokens, NODE_HANDLE_BLOCK, handler, left, contract, 0);
                 };
@@ -3258,7 +3274,11 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         };
         reject(&source, tokens[second].byteOffset, ERROR_UNKNOWN_NAME);
     };
-    if kind == NODE_HANDLE_QUIT || kind == NODE_HANDLE_BLOCK || kind == TOKEN_QUIT || kind == NODE_KEEP {
+    if kind == NODE_HANDLE_QUIT || kind == NODE_HANDLE_BLOCK {
+        return evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
+            first, mode, depth + 1);
+    };
+    if kind == TOKEN_QUIT || kind == NODE_KEEP {
         reject(&source, offset, ERROR_RUNTIME_DEPENDENCY);
     };
     if kind == NODE_CALL {
@@ -4031,10 +4051,12 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     emitLabel(&mem, &output, codegen, failureLabel);
                     if blockHandler {
                         let parameter = mem[second + NODE_TOKEN];
-                        let slot = emitSlot(&mem, &output, codegen, second);
-                        let error = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 1);
-                        emitStore(&mem, &output, codegen, error, slot);
-                        bind(&source, &mem, codegen, &tokens, &bindings, parameter, TOKEN_READ_ERROR, slot, false);
+                        if parameter > 0 {
+                            let slot = emitSlot(&mem, &output, codegen, second);
+                            let error = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 1);
+                            emitStore(&mem, &output, codegen, error, slot);
+                            bind(&source, &mem, codegen, &tokens, &bindings, parameter, TOKEN_READ_ERROR, slot, false);
+                        };
                         let enclosingYield = (*codegen).yieldScope;
                         (*codegen).yieldScope = node;
                         let handled = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows, &assignments, &evalHeap,
@@ -4058,6 +4080,10 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     (*codegen).bindingEnd = bindingBase;
                     finishAssignmentJoin(&source, &mem, codegen, &tokens, &bindings, &flows, &assignments, node);
                     return finishFlow(&source, &mem, &output, codegen, &tokens, &flows, node, false, false);
+                };
+                if blockHandler && value.typeCode == TYPE_WRITE_RESULT {
+                    value = emitNullIOResult(&source, &mem, &output, codegen, value,
+                        TYPE_NULL_WRITE_PACKED_RESULT, tokens[token].byteOffset);
                 };
                 if isNullIOResult(value.typeCode) {
                     let read = hasNullReadError(value.typeCode);
@@ -4092,10 +4118,13 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     emitLabel(&mem, &output, codegen, handlerLabel);
                     hold completes: *Boolean = false;
                     if blockHandler {
-                        let place = emitSlot(&mem, &output, codegen, second);
-                        emitStore(&mem, &output, codegen, selected, place);
-                        let errorType = if handleRead TOKEN_READ_ERROR else TYPE_WRITE_ERROR;
-                        bind(&source, &mem, codegen, &tokens, &bindings, mem[second + NODE_TOKEN], errorType, place, false);
+                        let parameter = mem[second + NODE_TOKEN];
+                        if parameter > 0 {
+                            let place = emitSlot(&mem, &output, codegen, second);
+                            emitStore(&mem, &output, codegen, selected, place);
+                            let errorType = if handleRead TOKEN_READ_ERROR else TYPE_WRITE_ERROR;
+                            bind(&source, &mem, codegen, &tokens, &bindings, parameter, errorType, place, false);
+                        };
                         let enclosingYield = (*codegen).yieldScope;
                         beginFlow(&mem, &output, codegen, &flows, second, TOKEN_NULL);
                         beginAssignmentJoin(codegen, &flows, second);
@@ -4219,12 +4248,14 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     emitLabel(&mem, &output, codegen, failureLabel);
                     if blockHandler {
                         let parameter = mem[second + NODE_TOKEN];
-                        if handleRead {
-                            let slot = emitSlot(&mem, &output, codegen, second);
-                            emitStore(&mem, &output, codegen, failure, slot);
-                            bind(&source, &mem, codegen, &tokens, &bindings, parameter, TOKEN_READ_ERROR, slot, false);
-                        } else {
-                            bind(&source, &mem, codegen, &tokens, &bindings, parameter, TYPE_SCOPE_ERROR, failure, false);
+                        if parameter > 0 {
+                            if handleRead {
+                                let slot = emitSlot(&mem, &output, codegen, second);
+                                emitStore(&mem, &output, codegen, failure, slot);
+                                bind(&source, &mem, codegen, &tokens, &bindings, parameter, TOKEN_READ_ERROR, slot, false);
+                            } else {
+                                bind(&source, &mem, codegen, &tokens, &bindings, parameter, TYPE_SCOPE_ERROR, failure, false);
+                            };
                         };
                         let enclosingYield = (*codegen).yieldScope;
                         let enclosingKeep = (*codegen).keepOwner;
@@ -4280,6 +4311,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 errorValue = value.registerId;
                 scopeResult = value.typeCode == TYPE_SCOPE_RESULT;
                 writeResult = value.typeCode == TYPE_WRITE_RESULT;
+                if !scopeResult && !writeResult && !isOpenResult(value.typeCode) { return value; };
                 if scopeResult || writeResult {
                     value = emitted(TOKEN_NULL, emitConstant(&mem, &output, codegen, 0));
                 } else {
@@ -4320,13 +4352,13 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 let bindingBase = (*codegen).bindingEnd;
                 let enclosingYield = (*codegen).yieldScope;
                 let parameter = mem[second + NODE_TOKEN];
-                if scopeResult {
+                if parameter > 0 && scopeResult {
                     bind(&source, &mem, codegen, &tokens, &bindings, parameter, TYPE_SCOPE_ERROR, errorValue, false);
-                } else if writeResult {
+                } else if parameter > 0 && writeResult {
                     let slot = emitSlot(&mem, &output, codegen, second);
                     emitStore(&mem, &output, codegen, errorValue, slot);
                     bind(&source, &mem, codegen, &tokens, &bindings, parameter, TYPE_WRITE_ERROR, slot, false);
-                } else {
+                } else if parameter > 0 {
                     let positive = startInstruction(&mem, &output, codegen);
                     appendBytes(&output, b"sub i32 0, ");
                     emitRegister(&output, errorValue);
