@@ -901,6 +901,52 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_strict_comparison_narrows_true_equality_and_loop_body(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "strict-narrowing.schepf"
+            program = directory / "strict-narrowing"
+            source.write_text(r"""
+                let asByte = function(value: Byte): Byte { return value; };
+                let asText = function(value: String): String { return value; };
+                let expected: Byte = 65;
+                let byte = io::stdin().readByte() handle quit 9;
+                let text: String | Null = inputLine() handle;
+                if expected === byte { printLine(asByte(byte)) handle quit 9; };
+                if byte !=== expected {} else { printLine(asByte(byte)) handle quit 9; };
+                if text === "ok\n" && asText(text) == "ok\n" {
+                    print(asText(text)) handle quit 9;
+                };
+                while null !== text {
+                    print(asText(text)) handle quit 9;
+                    break;
+                };
+                while text === "ok\n" {
+                    print(asText(text)) handle quit 9;
+                    break;
+                };
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"Aok\n"), b"65\n65\nok\nok\nok\n")
+            self.assertEqual(self.run_checked(program, input=b"Bother\n"), b"other\n")
+            self.assertEqual(self.run_checked(program, input=b"A\xff\n"), b"65\n65\n")
+
+            prefix = (
+                b"let text: String | Null = inputLine() handle; "
+                b"let asText = function(value: String): String { return value; }; "
+            )
+            for invalid in (
+                rb'if text !=== "ok\n" { asText(text); };',
+                rb'if text == "ok\n" { asText(text); };',
+                rb'while text === "ok\n" { break; }; asText(text);',
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=prefix + invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
