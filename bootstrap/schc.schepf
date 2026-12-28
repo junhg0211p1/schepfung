@@ -175,6 +175,7 @@ let GROW_BUFFER_BORROW_BASE = compile 5000000;
 let GROW_BUFFER_NAME_BASE = compile 6000000;
 let GROW_BUFFER_BORROW_NAME_BASE = compile 7000000;
 let NULLABLE_TYPE_BASE = compile 8000000;
+let TYPE_NULLABLE_STRING = compile NULLABLE_TYPE_BASE + TOKEN_STRING;
 
 // Parser modes.
 let PARSE_TOP_LEVEL = compile 0;
@@ -841,7 +842,7 @@ let expectType = function(source: &GrowBuffer<Integer32>, parser: &*ParserState,
             expect(&source, parser, &tokens, b'|');
             expect(&source, parser, &tokens, TOKEN_NULL_TYPE);
             expect(&source, parser, &tokens, b')');
-            expect(&source, parser, &tokens, b'!');
+            if accept(parser, &tokens, b'!') == 0 { return TYPE_NULLABLE_STRING; };
             return expectLineDefects(&source, parser, &tokens, true);
         };
         expect(&source, parser, &tokens, TOKEN_INTEGER32);
@@ -885,8 +886,9 @@ let expectType = function(source: &GrowBuffer<Integer32>, parser: &*ParserState,
         advance(parser);
         let nullable = accept(parser, &tokens, b'|') > 0;
         if nullable { expect(&source, parser, &tokens, TOKEN_NULL_TYPE); };
-        if !nullable && accept(parser, &tokens, b'!') == 0 { return TOKEN_STRING; };
-        if nullable { expect(&source, parser, &tokens, b'!'); };
+        if accept(parser, &tokens, b'!') == 0 {
+            return if nullable TYPE_NULLABLE_STRING else TOKEN_STRING;
+        };
         return expectLineDefects(&source, parser, &tokens, nullable);
     };
     if kind == TOKEN_NULL_TYPE || kind == TOKEN_INTEGER32 {
@@ -1433,7 +1435,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
                     } else {
                         mutable = accept(parser, &tokens, b'*') > 0;
                         fieldType = expectType(&source, parser, &tokens, false);
-                        if fieldType == TYPE_READ_RESULT || isLineResult(fieldType) || fieldType == TOKEN_STRING { reject(&source, tokens[member].byteOffset, ERROR_TYPE); };
+                        if fieldType == TYPE_READ_RESULT || isLineResult(fieldType) || fieldType == TOKEN_STRING || fieldType == TYPE_NULLABLE_STRING { reject(&source, tokens[member].byteOffset, ERROR_TYPE); };
                     };
                 };
                 expect(&source, parser, &tokens, b'=');
@@ -1497,7 +1499,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
                 let field = expect(&source, parser, &tokens, TOKEN_IDENTIFIER);
                 expect(&source, parser, &tokens, b':');
                 let code = expectType(&source, parser, &tokens, false);
-                if code == TYPE_READ_RESULT || isLineResult(code) || code == TOKEN_STRING {
+                if code == TYPE_READ_RESULT || isLineResult(code) || code == TOKEN_STRING || code == TYPE_NULLABLE_STRING {
                     reject(&source, tokens[field].byteOffset, ERROR_TYPE);
                 };
                 expect(&source, parser, &tokens, b';');
@@ -2730,15 +2732,35 @@ let joinResultType = function(source: &GrowBuffer<Integer32>, left: Integer32, r
     return 0;
 };
 
-let emitLineResult = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
+let emitNullableString = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
+        codegen: &*CodegenState, value: EmittedValue, offset: Integer32): EmittedValue {
+    if value.typeCode == TYPE_NULLABLE_STRING { return value; };
+    if value.typeCode !== TOKEN_NULL && value.typeCode !== TOKEN_STRING {
+        reject(&source, offset, ERROR_TYPE);
+    };
+    let packed = startInstruction(&mem, &output, codegen);
+    if value.typeCode == TOKEN_NULL {
+        appendBytes(&output, b"freeze { i1, ptr } zeroinitializer\n");
+    } else {
+        appendBytes(&output, b"insertvalue { i1, ptr } { i1 true, ptr null }, ptr ");
+        emitRegister(&output, value.registerId);
+        appendBytes(&output, b", 1\n");
+    };
+    return emitted(TYPE_NULLABLE_STRING, packed);
+};
+
+let emitStringResult = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
         codegen: &*CodegenState, value: EmittedValue, expected: Integer32, offset: Integer32): EmittedValue {
+    if expected == TYPE_NULLABLE_STRING {
+        return emitNullableString(&source, &mem, &output, codegen, value, offset);
+    };
     if !isLineResult(expected) { return value; };
     if isNullableLineResult(expected) && value.typeCode == TOKEN_NULL {
         let packed = startInstruction(&mem, &output, codegen);
         appendBytes(&output, b"freeze { ptr, i32, i32, i64 } zeroinitializer\n");
         return emitted(expected, packed);
     };
-    let optionalString = value.typeCode == NULLABLE_TYPE_BASE + TOKEN_STRING;
+    let optionalString = value.typeCode == TYPE_NULLABLE_STRING;
     if value.typeCode == TOKEN_STRING || (optionalString && isNullableLineResult(expected)) {
         hold text: *Integer32 = value.registerId;
         if optionalString {
@@ -2783,10 +2805,10 @@ let addResult = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &
             || region.expected == TYPE_LINE_UTF8_RESULT) && mem[owner] == NODE_HANDLE_BLOCK {
         region.typeCode = nullableLineResult(region.expected);
         if !isNullableLineResult(region.typeCode) { reject(&source, offset, ERROR_TYPE); };
-        let packed = emitLineResult(&source, &mem, &output, codegen, numeric, region.typeCode, offset);
+        let packed = emitStringResult(&source, &mem, &output, codegen, numeric, region.typeCode, offset);
         result = emitted(region.expected, packed.registerId);
     } else {
-        result = emitLineResult(&source, &mem, &output, codegen, numeric, region.expected, offset);
+        result = emitStringResult(&source, &mem, &output, codegen, numeric, region.expected, offset);
     };
     if region.expected > 0 {
         if result.typeCode !== region.expected && !hasMember(&mem, region.expected, result.typeCode)
@@ -3015,7 +3037,7 @@ let evalBinary = function(source: &GrowBuffer<Integer32>, kind: Integer32, left:
 
 let evalAnnotation = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         codegen: &*CodegenState, tokens: &GrowBuffer<Token>, annotation: Integer32): Integer32 {
-    if annotation < ANNOTATION_NAME_BASE { return annotation; };
+    if annotation < ANNOTATION_NAME_BASE || annotation == TYPE_NULLABLE_STRING { return annotation; };
     return requireRecord(&mem, &source, codegen, &tokens, annotation - ANNOTATION_NAME_BASE,
         (*codegen).visibleDeclaration);
 };
@@ -4228,7 +4250,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                         emitRegister(&output, success);
                         appendBytes(&output, b", 1\n");
                         success = payload;
-                        successType = NULLABLE_TYPE_BASE + TOKEN_STRING;
+                        successType = TYPE_NULLABLE_STRING;
                     };
                     addResult(&source, &mem, &output, codegen, &bindings, &flows, &assignments,
                         node, node, emitted(successType, success), tokens[token].byteOffset);
@@ -5014,8 +5036,8 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     return result;
                 };
                 hold value: *Integer32 = result.registerId;
-                if isLineResult(code) {
-                    value = emitLineResult(&source, &mem, &output, codegen, result, code, tokens[mem[argument + NODE_TOKEN]].byteOffset).registerId;
+                if isLineResult(code) || code == TYPE_NULLABLE_STRING {
+                    value = emitStringResult(&source, &mem, &output, codegen, result, code, tokens[mem[argument + NODE_TOKEN]].byteOffset).registerId;
                 } else if isNumberResult(code) {
                     value = emitNumberResult(&source, &mem, &output, codegen, result, code, tokens[mem[argument + NODE_TOKEN]].byteOffset).registerId;
                 } else if isAggregate(code) || code == TYPE_READ_RESULT {
@@ -5201,7 +5223,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 emitTypedStore(&mem, &output, codegen, code, stored, pointer);
                 return emitted(code, stored);
             };
-            let assigned = emitLineResult(&source, &mem, &output, codegen, value, code, tokens[mem[second + NODE_TOKEN]].byteOffset);
+            let assigned = emitStringResult(&source, &mem, &output, codegen, value, code, tokens[mem[second + NODE_TOKEN]].byteOffset);
             requireType(&source, assigned, code, tokens[mem[second + NODE_TOKEN]].byteOffset);
             emitTypedStore(&mem, &output, codegen, code, assigned.registerId, pointer);
             return assigned;
@@ -5404,7 +5426,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         if (kind == TOKEN_LET) || (kind == NODE_MUTABLE_BINDING) {
             if second == 0 {
                 hold code: *Integer32 = first;
-                if first >= ANNOTATION_NAME_BASE {
+                if first >= ANNOTATION_NAME_BASE && first !== TYPE_NULLABLE_STRING {
                     code = requireRecord(&mem, &source, codegen, &tokens, first - ANNOTATION_NAME_BASE, (*codegen).visibleDeclaration);
                 };
                 let pointer = emitMutableSlot(&mem, &output, codegen, &flows, node, code);
@@ -5466,7 +5488,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 continue;
             };
             hold expectedType: *Integer32 = first;
-            if first >= ANNOTATION_NAME_BASE {
+            if first >= ANNOTATION_NAME_BASE && first !== TYPE_NULLABLE_STRING {
                 expectedType = requireRecord(&mem, &source, codegen, &tokens, first - ANNOTATION_NAME_BASE, (*codegen).visibleDeclaration);
             };
             if kind == TOKEN_LET && first == 0 && (*codegen).fileBodyDepth == depth
@@ -5480,8 +5502,8 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             if raw.typeCode == TYPE_NO_FLOW { return raw; };
             hold inferred: *Integer32 = raw.typeCode;
             hold value: *Integer32 = raw.registerId;
-            if isLineResult(expectedType) {
-                value = emitLineResult(&source, &mem, &output, codegen, raw, expectedType, tokens[token].byteOffset).registerId;
+            if isLineResult(expectedType) || expectedType == TYPE_NULLABLE_STRING {
+                value = emitStringResult(&source, &mem, &output, codegen, raw, expectedType, tokens[token].byteOffset).registerId;
                 inferred = expectedType;
             } else if first >= ANNOTATION_NAME_BASE || first == TYPE_READ_RESULT {
                 value = convertAggregate(&source, &mem, &output, codegen, &tokens, raw.registerId, inferred, expectedType, token);
@@ -5595,8 +5617,8 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             if hasScopeError(result.typeCode) && !hasScopeError(expected) {
                 reject(&source, tokens[mem[first + NODE_TOKEN]].byteOffset, ERROR_UNDECLARED_SCOPE_EXIT);
             };
-            if isLineResult(expected) {
-                registerId = emitLineResult(&source, &mem, &output, codegen, result, expected, tokens[token].byteOffset).registerId;
+            if isLineResult(expected) || expected == TYPE_NULLABLE_STRING {
+                registerId = emitStringResult(&source, &mem, &output, codegen, result, expected, tokens[token].byteOffset).registerId;
             } else if isNullIOResult(expected) {
                 registerId = emitNullIOResult(&source, &mem, &output, codegen, result, expected, tokens[token].byteOffset).registerId;
             } else if isNumberResult(expected) {
@@ -5741,12 +5763,16 @@ let emitEntry = function(mem: &Buffer,
 let resolveFunctionTypes = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         codegen: &*CodegenState, tokens: &GrowBuffer<Token>, node: Integer32): Integer32 {
     let declared = mem[node + NODE_SECOND];
-    if declared >= NAMED_TYPE_BASE {
+    if declared >= NAMED_TYPE_BASE && declared !== TYPE_NULLABLE_STRING {
         mem[node + NODE_SECOND] = requireRecord(&mem, &source, codegen, &tokens, declared - NAMED_TYPE_BASE, node);
     };
     hold parameter: *Integer32 = mem[node + NODE_FIRST];
     while parameter > 0 {
         let code = mem[parameter + NODE_FIRST];
+        if code == TYPE_NULLABLE_STRING {
+            parameter = mem[parameter + NODE_NEXT];
+            continue;
+        };
         if isBufferBorrow(code) {
             let shape = code + BUFFER_BORROW_OFFSET;
             if shape < 0 {
@@ -5845,7 +5871,7 @@ let emitFunction = function(mem: &Buffer,
             appendBytes(&output, b"getelementptr i32, ptr %a");
             emitNumber(&output, index);
             appendBytes(&output, b", i32 0\n");
-        } else if isAggregate(code) || isNumberResult(code) || isLineResult(code) || code == TYPE_READ_RESULT {
+        } else if isAggregate(code) || isNumberResult(code) || isLineResult(code) || code == TYPE_NULLABLE_STRING || code == TYPE_READ_RESULT {
             address = startInstruction(&mem, &output, codegen);
             appendBytes(&output, b"freeze ");
             emitValueType(&mem, &output, codegen, code);

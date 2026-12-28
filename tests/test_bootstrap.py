@@ -594,6 +594,43 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_nullable_string_can_be_declared_after_handling_input(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "nullable-string.schepf"
+            program = directory / "nullable-string"
+            source.write_text("""
+                let read = function(): (String | Null) {
+                    return inputLine() handle;
+                };
+                let preserve = function(value: String | Null): String | Null {
+                    if value == null { return null; };
+                    return value;
+                };
+                let line: String | Null = read();
+                hold updated: *String | Null = null;
+                updated = preserve(line);
+                print(updated ?? "fault;") handle quit 9;
+                print(preserve("text;") ?? "?") handle quit 9;
+                print(preserve(null) ?? "null;") handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"one\n"), b"one\ntext;null;")
+            self.assertEqual(self.run_checked(program, input=b""), b"text;null;")
+            self.assertEqual(self.run_checked(program, input=b"\xff\n"), b"fault;text;null;")
+
+            for invalid in (
+                b"let line: String | Null = inputLine();",
+                b"let line: String | Null = 42;",
+                b"let read = function(): String { return inputLine() handle; };",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
