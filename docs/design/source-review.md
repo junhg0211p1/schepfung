@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_30-while-values)에
+  따라 [값을 내는 반복문](syntax.md#값을-내는-반복문)의 초기 범위로
+  `while`의 값 있는 `break`와 정상 종료를 구현했다. 중첩 시
+  가장 가까운 반복문에 값을 전달한다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_29-reachable-match)에
   따라 값 기반 `match`에서 대상 리터럴과 `compile` 상수를 이용해
   도달 가능한 결과와 초기화 경로를 계산한다. 전체 분기 누락과 중복,

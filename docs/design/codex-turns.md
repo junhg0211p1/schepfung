@@ -22533,3 +22533,15 @@ Core 1 진행률을 알렸다.
 원격에 푸시했으며 Core 1 진행률을 알렸다.
 
 </details>
+
+<a id="turn-core-1_30-while-values"></a>
+
+<details>
+<summary>200. while의 값 있는 break</summary>
+
+**사용자 발화** · 좋아! 계속 이어서 구현 커밋 푸시까지 해죠
+
+**최종 응답 요지** · `while`의 값 있는 `break`와 정상 종료 결과를
+검증해 `core-1_30`으로 커밋하고 원격에 푸시했다. Core 1 진행률을 알렸다.
+
+</details>
