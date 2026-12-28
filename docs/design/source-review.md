@@ -1835,6 +1835,12 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현 위임](codex-turns.md#turn-baze-core1-37-compile-nullable-byte)에 따라 이전 단계에서
+  제외한 `Byte | Null`을 [컴파일 시점 평가](syntax.md#컴파일-시점-평가)의 변수와 함수로 확장했다.
+  [숫자 리터럴의 타입 문맥](types.md#숫자-리터럴의-바인딩과-타입-문맥)을 적용해 `Byte | Null`
+  매개변수에 넘긴 `0`은 `Byte` 구성값이 되고, 타입이 이미 `Integer32`인 값은 같은 방식으로 변환하지
+  않는다. `null`과 `0`은 실행 시점에 상수를 사용해도 구별된다. 기존 규칙의 구현 범위를 넓혔다.
+
 - [후속 구현 요청](codex-turns.md#turn-baze-core1-36-compile-nullable-scalars)에 따라
   [컴파일 시점 평가](syntax.md#컴파일-시점-평가)에 `Integer32 | Null`·`Boolean | Null`·`String | Null` 변수와
   함수 계약을 연결했다. [타입 분기](syntax.md#gettype으로-타입-분기)는 합집합의 구성 타입 전체를

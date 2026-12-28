@@ -764,6 +764,64 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(diagnostic, result.stderr)
 
+    def test_core1_compile_nullable_byte_contracts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "compile-nullable-byte.schepf"
+            program = directory / "compile-nullable-byte"
+            source.write_text("""
+                let copy = compile function(value: Byte | Null): Byte | Null {
+                    hold result: *Byte | Null = 255;
+                    result = value;
+                    return result;
+                };
+                let pick = compile function(present: Boolean): Byte | Null {
+                    return if present then 255 else null;
+                };
+                let unwrap = compile function(value: Byte | Null): Byte {
+                    return match getType(value) { Byte then value, Null then 42, };
+                };
+                let zero = compile copy(0);
+                let missing = compile copy(null);
+                let maximum = compile pick(true);
+                let fromScope: Byte | Null = compile scope { yield 1; };
+                let ordinary: Byte = compile match true { true then 5, false then 6, };
+                let fallback = compile (missing ?? 7);
+                let notMissing = compile (zero ?? (1 / 0));
+                let strict = compile (zero === notMissing && zero !=== 0 && missing == null);
+                printLine(zero) handle quit 9;
+                printLine(missing) handle quit 9;
+                printLine(maximum) handle quit 9;
+                printLine(fromScope) handle quit 9;
+                printLine(ordinary) handle quit 9;
+                printLine(compile (getType(fallback) == Byte)) handle quit 9;
+                printLine(fallback) handle quit 9;
+                printLine(strict) handle quit 9;
+                printLine(compile unwrap(pick(false))) handle quit 9;
+                printLine(compile unwrap(maximum)) handle quit 9;
+                printLine(compile match zero { 0 then 8, null then 9, otherwise 10, }) handle quit 9;
+                let runtime = function(value: Byte | Null): Byte | Null { return value; };
+                printLine(runtime(maximum)) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program), b"0\nnull\n255\n1\n5\ntrue\n7\ntrue\n42\n255\n8\n255\n")
+
+            for invalid, diagnostic in (
+                (b"let x: Byte | Null = compile 256;", b"outside the Byte range"),
+                (b"let f = compile function(x: Byte | Null): Byte | Null { return x; }; "
+                 b"let x = compile f(-1);", b"outside the Byte range"),
+                (b"let x: Integer32 = compile 7; let y: Byte | Null = compile x;", b"type mismatch"),
+                (b"let x: Byte | Null = compile (7 + 1);", b"type mismatch"),
+                (b"let f = compile function(): Byte | Null { hold x: *Byte | Null = null; "
+                 b"x = 256; return x; }; let y = compile f();", b"outside the Byte range"),
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(diagnostic, result.stderr)
+
     def test_core1_match_narrows_nullable_string(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

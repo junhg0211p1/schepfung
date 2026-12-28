@@ -362,6 +362,8 @@ let CodegenState = record {
     bodyLabel: Integer32;
     evalHead: Integer32;
     evalLoopScope: Integer32;
+    evalReturnType: Integer32;
+    evalYieldType: Integer32;
     evalSteps: Integer32;
     evalRuntimeConstants: Boolean;
     memberOwner: Integer32;
@@ -3382,7 +3384,7 @@ let evalConvert = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
     if expected == 0 || expected == value.typeCode { return value; };
     if isNullable(expected) {
         let base = expected - NULLABLE_TYPE_BASE;
-        if (base == TOKEN_INTEGER32 || base == TOKEN_BOOLEAN || base == TOKEN_STRING)
+        if (isNullableScalarBase(base) || base == TOKEN_STRING)
                 && (value.typeCode == base || value.typeCode == TOKEN_NULL) {
             let address = evalSlot(&source, &tokens, &heap, 2, token);
             heap[address] = value.typeCode;
@@ -3679,10 +3681,20 @@ let setEvalOuterLoop = function(flows: &GrowBuffer<FlowState>, slot: Integer32, 
     return previous;
 };
 
+let decimalValue = function(source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
+        token: Integer32, negative: Boolean, expected: Integer32): EvaluatedValue {
+    let value = integerLiteral(&source, &tokens, token, negative);
+    if expected == TOKEN_BYTE || expected == NULLABLE_TYPE_BASE + TOKEN_BYTE {
+        if value < 0 || value > 255 { reject(&source, tokens[token].byteOffset, ERROR_BYTE_RANGE); };
+        return evaluated(TOKEN_BYTE, value);
+    };
+    return evaluated(TOKEN_INTEGER32, value);
+};
+
 let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &*CodegenState,
         syntax: &Buffer<SyntaxNode>, tokens: &GrowBuffer<Token>, bindings: &Buffer<Binding>,
         flows: &GrowBuffer<FlowState>, heap: &GrowBuffer<Integer32>, node: Integer32, mode: Integer32,
-        depth: Integer32): EvaluatedValue {
+        depth: Integer32, expected: Integer32): EvaluatedValue {
     if mode == EVAL_STATEMENTS && node == 0 { return evaluated(0, 0); };
     let kind = mem[node];
     let token = mem[node + NODE_TOKEN];
@@ -3698,7 +3710,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         hold current: *Integer32 = node;
         while current > 0 {
             let result = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                current, EVAL_DISCARD, depth + 1);
+                current, EVAL_DISCARD, depth + 1, expected);
             if result.flow !== 0 {
                 (*codegen).evalHead = before;
                 return result;
@@ -3709,7 +3721,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         return evaluated(0, 0);
     };
     if kind == TOKEN_GET_TYPE || kind == NODE_TYPE_TEST {
-        let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap, first, EVAL_VALUE, depth + 1);
+        let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap, first, EVAL_VALUE, depth + 1, 0);
         if value.flow !== 0 { return value; };
         if kind == TOKEN_GET_TYPE {
             hold actual: *Integer32 = evalScalarMember(&heap, value).typeCode;
@@ -3719,7 +3731,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         hold target: *Integer32 = second;
         if mem[node + NODE_THIRD] > 0 {
             let right = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                second, EVAL_VALUE, depth + 1);
+                second, EVAL_VALUE, depth + 1, 0);
             if right.flow !== 0 { return right; };
             if right.typeCode !== TYPE_TYPE_VALUE { reject(&source, tokens[mem[second + NODE_TOKEN]].byteOffset, ERROR_TYPE); };
             target = right.data;
@@ -3735,7 +3747,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         if atom == TOKEN_BYTE_LITERAL { return evaluated(TOKEN_INTEGER32, literalByte(&source, offset + 2)); };
         if isTextLiteral(atom) { return evaluated(textLiteralType(atom), token); };
         if atom == TOKEN_NULL { return evaluated(TOKEN_NULL, 0); };
-        if atom == TOKEN_DECIMAL { return evaluated(TOKEN_INTEGER32, integerLiteral(&source, &tokens, token, false)); };
+        if atom == TOKEN_DECIMAL { return decimalValue(&source, &tokens, token, false, expected); };
         if atom == TOKEN_TRUE || atom == TOKEN_FALSE { return evalBoolean(atom == TOKEN_TRUE); };
         let local = evalFind(&source, &tokens, &heap, (*codegen).evalHead, token);
         if local > 0 { return evalRead(&source, &tokens, &heap, local, token); };
@@ -3765,7 +3777,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
     };
     if kind == TOKEN_COMPILE {
         return evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            first, EVAL_VALUE, depth + 1);
+            first, EVAL_VALUE, depth + 1, expected);
     };
     if kind == NODE_PREFIX {
         let operator = tokens[token].kind;
@@ -3785,10 +3797,10 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             reject(&source, offset, ERROR_TYPE);
         };
         if operator == b'-' && mem[first] == NODE_ATOM && tokens[operandToken].kind == TOKEN_DECIMAL {
-            return evaluated(TOKEN_INTEGER32, integerLiteral(&source, &tokens, operandToken, true));
+            return decimalValue(&source, &tokens, operandToken, true, expected);
         };
         let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            first, EVAL_VALUE, depth + 1);
+            first, EVAL_VALUE, depth + 1, 0);
         if value.flow !== 0 { return value; };
         if operator == b'*' && isRecordBorrow(value.typeCode) {
             return evalRead(&source, &tokens, &heap, value.data, token);
@@ -3806,17 +3818,17 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
                 let base = nodePart(&mem, &syntax, first, 0);
                 let position = nodePart(&mem, &syntax, first, 1);
                 let bufferValue = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                    base, EVAL_VALUE, depth + 1);
+                    base, EVAL_VALUE, depth + 1, 0);
                 if bufferValue.flow !== 0 { return bufferValue; };
                 let index = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                    position, EVAL_VALUE, depth + 1);
+                    position, EVAL_VALUE, depth + 1, 0);
                 if index.flow !== 0 { return index; };
                 if !isBuffer(bufferValue.typeCode) || index.typeCode !== TOKEN_INTEGER32 {
                     reject(&source, offset, ERROR_TYPE);
                 };
                 evalBufferAddress(&source, &tokens, &heap, bufferValue.data, index.data, token);
                 let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                    second, EVAL_VALUE, depth + 1);
+                    second, EVAL_VALUE, depth + 1, itemType(bufferValue.typeCode));
                 if value.flow !== 0 { return value; };
                 let converted = evalConvert(&mem, &source, &tokens, &heap, value, itemType(bufferValue.typeCode), token);
                 let address = evalBufferAddress(&source, &tokens, &heap, bufferValue.data, index.data, token);
@@ -3831,7 +3843,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
                 let field = findField(&mem, &source, &tokens, recordValue.typeCode, mem[first + NODE_TOKEN]);
                 if field == 0 { reject(&source, offset, ERROR_TYPE); };
                 let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                    second, EVAL_VALUE, depth + 1);
+                    second, EVAL_VALUE, depth + 1, mem[field + NODE_FIRST]);
                 if value.flow !== 0 { return value; };
                 let converted = evalConvert(&mem, &source, &tokens, &heap, value, mem[field + NODE_FIRST], token);
                 let latest = evalRead(&source, &tokens, &heap, slot, token);
@@ -3857,7 +3869,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
                 reject(&source, offset, ERROR_TYPE);
             };
             let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                second, EVAL_VALUE, depth + 1);
+                second, EVAL_VALUE, depth + 1, heap[target + EVAL_BINDING_TYPE]);
             if value.flow !== 0 { return value; };
             let converted = evalConvert(&mem, &source, &tokens, &heap, value, heap[target + EVAL_BINDING_TYPE], token);
             heap[target + EVAL_BINDING_VALUE] = converted.data;
@@ -3865,13 +3877,14 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             return converted;
         };
         let left = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            first, EVAL_VALUE, depth + 1);
+            first, EVAL_VALUE, depth + 1, 0);
         if left.flow !== 0 { return left; };
         if operator == TOKEN_COALESCE {
             let member = evalScalarMember(&heap, left);
             if member.typeCode !== TOKEN_NULL { return member; };
+            let fallbackType = if isNullable(left.typeCode) left.typeCode - NULLABLE_TYPE_BASE else expected;
             return evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                second, EVAL_VALUE, depth + 1);
+                second, EVAL_VALUE, depth + 1, fallbackType);
         };
         if precedence(operator) == PRECEDENCE_AND || precedence(operator) == PRECEDENCE_OR {
             if left.typeCode !== TOKEN_BOOLEAN { reject(&source, offset, ERROR_TYPE); };
@@ -3883,7 +3896,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             };
             let bindingBase = (*codegen).evalHead;
             let right = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                second, EVAL_VALUE, depth + 1);
+                second, EVAL_VALUE, depth + 1, 0);
             (*codegen).evalHead = bindingBase;
             if right.flow !== 0 { return right; };
             let value = evalConvert(&mem, &source, &tokens, &heap, right, TOKEN_BOOLEAN, token);
@@ -3891,7 +3904,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             return value;
         };
         let right = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            second, EVAL_VALUE, depth + 1);
+            second, EVAL_VALUE, depth + 1, 0);
         if right.flow !== 0 { return right; };
         if operator == TOKEN_STRICT_EQUAL || operator == TOKEN_STRICT_NOT_EQUAL {
             strictEqualityBase(&source, left.typeCode, offset);
@@ -3944,7 +3957,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             if heap[seen + index] !== 0 { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
             heap[seen + index] = 1;
             let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                mem[fieldNode + NODE_FIRST], EVAL_VALUE, depth + 1);
+                mem[fieldNode + NODE_FIRST], EVAL_VALUE, depth + 1, mem[field + NODE_FIRST]);
             if value.flow !== 0 { return value; };
             let converted = evalConvert(&mem, &source, &tokens, &heap, value, mem[field + NODE_FIRST], name);
             heap[address + index] = converted.data;
@@ -3956,7 +3969,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
     };
     if kind == NODE_FIELD_ACCESS || kind == NODE_INDEX {
         let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            first, EVAL_VALUE, depth + 1);
+            first, EVAL_VALUE, depth + 1, 0);
         if value.flow !== 0 { return value; };
         if kind == NODE_FIELD_ACCESS {
             if isGrow(value.typeCode) || isTextType(value.typeCode) {
@@ -3975,7 +3988,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             return evaluated(mem[field + NODE_FIRST], heap[value.data + mem[field + NODE_SECOND]]);
         };
         let index = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            second, EVAL_VALUE, depth + 1);
+            second, EVAL_VALUE, depth + 1, 0);
         if index.flow !== 0 { return index; };
         if index.typeCode !== TOKEN_INTEGER32 { reject(&source, offset, ERROR_TYPE); };
         if value.typeCode == TOKEN_BYTES {
@@ -3987,28 +4000,31 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
     };
     if kind == TOKEN_IF {
         let condition = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            first, EVAL_VALUE, depth + 1);
+            first, EVAL_VALUE, depth + 1, 0);
         if condition.flow !== 0 { return condition; };
         if condition.typeCode !== TOKEN_BOOLEAN { reject(&source, offset, ERROR_TYPE); };
         hold branch: *Integer32 = second;
         if condition.data == 0 { branch = nodePart(&mem, &syntax, node, 2); };
         if branch == 0 { return evaluated(0, 0); };
         let result = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            mem[branch + NODE_FIRST], EVAL_STATEMENTS, depth + 1);
+            mem[branch + NODE_FIRST], EVAL_STATEMENTS, depth + 1, if mode == EVAL_VALUE expected else 0);
         if result.flow == NODE_BRANCH_RESULT { return evaluated(result.typeCode, result.data); };
         if result.flow == 0 { return evaluated(TOKEN_NULL, 0); };
         return result;
     };
     if kind == TOKEN_SCOPE {
+        let outerYieldType = (*codegen).evalYieldType;
+        (*codegen).evalYieldType = expected;
         let result = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            mem[first + NODE_FIRST], EVAL_STATEMENTS, depth + 1);
+            mem[first + NODE_FIRST], EVAL_STATEMENTS, depth + 1, 0);
+        (*codegen).evalYieldType = outerYieldType;
         if result.flow == TOKEN_YIELD { return evaluated(result.typeCode, result.data); };
         if result.flow == 0 { return evaluated(TOKEN_NULL, 0); };
         return result;
     };
     if kind == TOKEN_MATCH {
         let subject = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            first, EVAL_VALUE, depth + 1);
+            first, EVAL_VALUE, depth + 1, 0);
         if subject.flow !== 0 { return subject; };
         if mem[node + NODE_THIRD] > 0 {
             let domainSize = matchDomainSize(&source, subject.typeCode, offset);
@@ -4032,8 +4048,11 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             if candidate == 0 && !exhaustive { reject(&source, offset, ERROR_INCOMPLETE_MATCH); };
             if selectedValueArm == 0 { selectedValueArm = candidate; };
             if selectedValueArm == 0 { reject(&source, offset, ERROR_TYPE); };
+            let outerYieldType = (*codegen).evalYieldType;
+            (*codegen).evalYieldType = expected;
             let valueResult = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                mem[mem[selectedValueArm + NODE_SECOND] + NODE_FIRST], EVAL_STATEMENTS, depth + 1);
+                mem[mem[selectedValueArm + NODE_SECOND] + NODE_FIRST], EVAL_STATEMENTS, depth + 1, expected);
+            (*codegen).evalYieldType = outerYieldType;
             if valueResult.flow == TOKEN_YIELD || valueResult.flow == NODE_BRANCH_RESULT {
                 return evaluated(valueResult.typeCode, valueResult.data);
             };
@@ -4095,8 +4114,11 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         let before = (*codegen).evalHead;
         (*codegen).evalHead = evalBind(&source, &tokens, &heap, before, mem[selected + NODE_FIRST],
             bound, EVAL_IMMUTABLE);
+        let outerYieldType = (*codegen).evalYieldType;
+        (*codegen).evalYieldType = expected;
         let result = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            mem[mem[selected + NODE_SECOND] + NODE_FIRST], EVAL_STATEMENTS, depth + 1);
+            mem[mem[selected + NODE_SECOND] + NODE_FIRST], EVAL_STATEMENTS, depth + 1, expected);
+        (*codegen).evalYieldType = outerYieldType;
         (*codegen).evalHead = before;
         if result.flow == TOKEN_YIELD || result.flow == NODE_BRANCH_RESULT {
             return evaluated(result.typeCode, result.data);
@@ -4113,7 +4135,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
     };
     if kind == NODE_HANDLE_QUIT || kind == NODE_HANDLE_BLOCK {
         return evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            first, mode, depth + 1);
+            first, mode, depth + 1, expected);
     };
     if kind == TOKEN_QUIT || kind == NODE_KEEP {
         reject(&source, offset, ERROR_RUNTIME_DEPENDENCY);
@@ -4136,7 +4158,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             } else {
                 if first == 0 { reject(&source, offset, ERROR_TYPE); };
                 let capacity = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                    first, EVAL_VALUE, depth + 1);
+                    first, EVAL_VALUE, depth + 1, 0);
                 if capacity.flow !== 0 { return capacity; };
                 if capacity.typeCode !== TOKEN_INTEGER32 { reject(&source, offset, ERROR_TYPE); };
                 size = capacity.data;
@@ -4151,7 +4173,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
                 if isAggregate(item) && mem[item] == NODE_UNION_DECLARATION {
                     if argument == 0 || mem[argument + NODE_NEXT] > 0 { reject(&source, offset, ERROR_TYPE); };
                     let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                        argument, EVAL_VALUE, depth + 1);
+                        argument, EVAL_VALUE, depth + 1, item);
                     if value.flow !== 0 { return value; };
                     let converted = evalConvert(&mem, &source, &tokens, &heap, value, item, token);
                     initial = converted.data;
@@ -4173,10 +4195,10 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             let argument = mem[first + NODE_NEXT];
             if argument == 0 { reject(&source, offset, ERROR_TYPE); };
             let owner = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                first, EVAL_VALUE, depth + 1);
+                first, EVAL_VALUE, depth + 1, 0);
             if owner.flow !== 0 { return owner; };
             let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                argument, EVAL_VALUE, depth + 1);
+                argument, EVAL_VALUE, depth + 1, 0);
             if value.flow !== 0 { return value; };
             if name == TOKEN_COPY_BYTES {
                 let last = mem[argument + NODE_NEXT];
@@ -4224,10 +4246,10 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         hold argument: *Integer32 = first;
         hold arguments: *Integer32 = 0;
         while parameter > 0 && argument > 0 {
-            let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                argument, EVAL_VALUE, depth + 1);
-            if value.flow !== 0 { return value; };
             let code = mem[parameter + NODE_FIRST];
+            let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
+                argument, EVAL_VALUE, depth + 1, code);
+            if value.flow !== 0 { return value; };
             let argumentToken = mem[argument + NODE_TOKEN];
             let converted = evalConvert(&mem, &source, &tokens, &heap, value, code, argumentToken);
             hold data: *Integer32 = converted.data;
@@ -4245,19 +4267,26 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         let visible = (*codegen).visibleDeclaration;
         let runtimeConstants = (*codegen).evalRuntimeConstants;
         let callerLoop = (*codegen).evalLoopScope;
+        let callerReturnType = (*codegen).evalReturnType;
+        let callerYieldType = (*codegen).evalYieldType;
+        let resultType = mem[routine + NODE_SECOND];
         (*codegen).evalHead = arguments;
         (*codegen).evalLoopScope = 0;
+        (*codegen).evalReturnType = resultType;
+        (*codegen).evalYieldType = 0;
         (*codegen).evalRuntimeConstants = false;
         (*codegen).visibleDeclaration = routine;
         let result = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            mem[mem[routine + NODE_THIRD] + NODE_FIRST], EVAL_STATEMENTS, depth + 1);
+            mem[mem[routine + NODE_THIRD] + NODE_FIRST], EVAL_STATEMENTS, depth + 1, 0);
         (*codegen).evalHead = before;
         (*codegen).evalLoopScope = callerLoop;
+        (*codegen).evalReturnType = callerReturnType;
+        (*codegen).evalYieldType = callerYieldType;
         (*codegen).evalRuntimeConstants = runtimeConstants;
         (*codegen).visibleDeclaration = visible;
         if result.flow !== TOKEN_RETURN { reject(&source, offset, ERROR_CONTROL_FLOW); };
         return evalConvert(&mem, &source, &tokens, &heap, evaluated(result.typeCode, result.data),
-            mem[routine + NODE_SECOND], token);
+            resultType, token);
     };
     if kind == TOKEN_LET || kind == NODE_MUTABLE_BINDING {
         let code = evalAnnotation(&mem, &source, codegen, &tokens, first);
@@ -4267,7 +4296,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         if second == 0 { state = EVAL_UNINITIALIZED; }
         else {
             value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                second, EVAL_VALUE, depth + 1);
+                second, EVAL_VALUE, depth + 1, code);
             if value.flow !== 0 { return value; };
             value = evalConvert(&mem, &source, &tokens, &heap, value, code, token);
             if value.typeCode <= 0 && !isBuffer(value.typeCode) { reject(&source, offset, ERROR_TYPE); };
@@ -4280,13 +4309,15 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
     };
     if kind == NODE_EXPRESSION_STATEMENT {
         let result = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            first, EVAL_DISCARD, depth + 1);
+            first, EVAL_DISCARD, depth + 1, 0);
         if result.flow !== 0 { return result; };
         return evaluated(TOKEN_NULL, 0);
     };
     if kind == TOKEN_RETURN || kind == TOKEN_YIELD || kind == NODE_BRANCH_RESULT {
+        let resultType = if kind == TOKEN_RETURN then (*codegen).evalReturnType
+            else if kind == TOKEN_YIELD then (*codegen).evalYieldType else expected;
         let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-            first, EVAL_VALUE, depth + 1);
+            first, EVAL_VALUE, depth + 1, resultType);
         if value.flow !== 0 { return value; };
         if value.typeCode <= 0 || isBuffer(value.typeCode) || isBorrow(value.typeCode) {
             reject(&source, offset, ERROR_COMPILE_RESULT);
@@ -4301,7 +4332,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         };
         if target == 0 { reject(&source, offset, ERROR_CONTROL_FLOW); };
         if first == 0 { return evaluationExit(evaluated(TOKEN_NULL, 0), kind, target); };
-        let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap, first, EVAL_VALUE, depth + 1);
+        let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap, first, EVAL_VALUE, depth + 1, 0);
         if value.flow !== 0 { return value; };
         if isBuffer(value.typeCode) || isBorrow(value.typeCode) { reject(&source, offset, ERROR_TYPE); };
         return evaluationExit(value, kind, target);
@@ -4320,13 +4351,13 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         hold result: *EvaluatedValue = evaluated(TOKEN_NULL, 0);
         while true {
             let condition = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                first, EVAL_VALUE, depth + 1);
+                first, EVAL_VALUE, depth + 1, 0);
             hold iteration: *EvaluatedValue = condition;
             if condition.flow == 0 {
                 if condition.typeCode !== TOKEN_BOOLEAN { reject(&source, offset, ERROR_TYPE); };
                 if condition.data == 0 { break; };
                 iteration = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-                    mem[second + NODE_FIRST], EVAL_STATEMENTS, depth + 1);
+                    mem[second + NODE_FIRST], EVAL_STATEMENTS, depth + 1, 0);
             };
             (*codegen).evalHead = bindingBase;
             if iteration.flow !== 0 {
@@ -4355,7 +4386,7 @@ let evaluateCompile = function(mem: &Buffer, source: &GrowBuffer<Integer32>, cod
     (*codegen).evalSteps = EVAL_STEP_LIMIT;
     (*codegen).evalRuntimeConstants = runtimeConstants;
     let result = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
-        mem[node + NODE_FIRST], EVAL_VALUE, 0);
+        mem[node + NODE_FIRST], EVAL_VALUE, 0, expected);
     let token = mem[node + NODE_TOKEN];
     if result.flow !== 0 || result.typeCode <= 0 || isBuffer(result.typeCode) || isBorrow(result.typeCode) {
         reject(&source, tokens[token].byteOffset, ERROR_COMPILE_RESULT);
@@ -4996,11 +5027,8 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             };
             if kind == TOKEN_NULL { return emitted(TOKEN_NULL, emitConstant(&mem, &output, codegen, 0)); };
             if kind == TOKEN_DECIMAL {
-                let value = integerLiteral(&source, &tokens, token, false);
-                let byteContext = expected == TOKEN_BYTE || expected == NULLABLE_TYPE_BASE + TOKEN_BYTE;
-                if byteContext && value > 255 { reject(&source, tokens[token].byteOffset, ERROR_BYTE_RANGE); };
-                let type = if byteContext TOKEN_BYTE else TOKEN_INTEGER32;
-                return emitted(type, emitConstant(&mem, &output, codegen, value));
+                let value = decimalValue(&source, &tokens, token, false, expected);
+                return emitted(value.typeCode, emitConstant(&mem, &output, codegen, value.data));
             };
             if (kind == TOKEN_TRUE) || (kind == TOKEN_FALSE) {
                 if (kind == TOKEN_TRUE) { return emitted(TOKEN_BOOLEAN, emitConstant(&mem, &output, codegen, 1)); };
@@ -7557,7 +7585,8 @@ hold codegenState: *CodegenState = CodegenState {
     yieldScope: 0, ifScope: 0, loopScope: 0,
     callOwner: 0,
     allocationHead: 0, allocationLabel: 0, bodyLabel: 0,
-    evalHead: 0, evalLoopScope: 0, evalSteps: 0, evalRuntimeConstants: false, memberOwner: 0,
+    evalHead: 0, evalLoopScope: 0, evalReturnType: 0, evalYieldType: 0,
+    evalSteps: 0, evalRuntimeConstants: false, memberOwner: 0,
 };
 let tokens = growBuffer<Token>();
 let output = growBuffer<Integer32>();
