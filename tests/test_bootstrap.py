@@ -710,6 +710,49 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_boolean_and_byte_match_are_exhaustive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "scalar-match.schepf"
+            program = directory / "scalar-match"
+            byte_cases = "\n".join(f"{value} then {value}," for value in range(256))
+            source.write_text(f"""
+                let asNumber = function(value: Boolean): Integer32 {{
+                    return match value {{
+                        false then 0,
+                        true then 1,
+                        otherwise "shadowed",
+                    }};
+                }};
+                let byte: Byte = 255;
+                let result = match byte {{
+                    {byte_cases}
+                }};
+                printLine(asNumber(false)) handle quit 9;
+                printLine(asNumber(true)) handle quit 9;
+                printLine(compile match true {{ false then 0, true then 7, }}) handle quit 9;
+                printLine(result) handle quit 9;
+                printLine(match byte {{ 0 then 4, otherwise 8, }}) handle quit 9;
+            """)
+            built = subprocess.run([compiler, "-o", program, source], capture_output=True, timeout=30)
+            self.assertEqual((built.returncode, built.stdout), (0, b""), built.stderr)
+            self.assertEqual(built.stderr.count(b"warning: unreachable match branch"), 1)
+            self.assertEqual(self.run_checked(program), b"0\n1\n7\n255\n8\n")
+
+            for invalid in (
+                b"match true { true then, };",
+                b"match false { 0 then, otherwise, };",
+                b"let byte: Byte = 0; match byte { 256 then, otherwise, };",
+                b"let byte: Byte = 0; match byte { -1 then, otherwise, };",
+                b"let byte: Byte = 0; match byte { 0 then, };",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

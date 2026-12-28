@@ -1346,7 +1346,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             hold typeName: *Integer32 = 0;
             let fallback = armKind == TOKEN_OTHERWISE;
             hold negative: *Integer32 = 0;
-            if fallback {
+            if fallback || (!typeMatch && (armKind == TOKEN_TRUE || armKind == TOKEN_FALSE)) {
                 typeName = advance(parser);
             } else if !typeMatch {
                 negative = accept(parser, &tokens, b'-');
@@ -1725,18 +1725,42 @@ let integerLiteral = function(source: &GrowBuffer<Integer32>,
     return 0 - result;
 };
 
-let integerMatchLabel = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
-        tokens: &GrowBuffer<Token>, arm: Integer32): Integer32 {
-    return integerLiteral(&source, &tokens, mem[arm + NODE_TOKEN], mem[arm + NODE_THIRD] > 0);
+let matchDomainSize = function(source: &GrowBuffer<Integer32>, typeCode: Integer32, offset: Integer32): Integer32 {
+    if typeCode == TOKEN_BOOLEAN { return 2; };
+    if typeCode == TOKEN_BYTE { return 256; };
+    if typeCode == TOKEN_INTEGER32 { return 0; };
+    reject(&source, offset, ERROR_TYPE);
+    return 0;
 };
 
-let shadowedIntegerArm = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
-        tokens: &GrowBuffer<Token>, first: Integer32, arm: Integer32, value: Integer32): Boolean {
+let scalarMatchLabel = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
+        tokens: &GrowBuffer<Token>, arm: Integer32, typeCode: Integer32): Integer32 {
+    let name = mem[arm + NODE_TOKEN];
+    let kind = tokens[name].kind;
+    if typeCode == TOKEN_BOOLEAN {
+        if kind == TOKEN_TRUE { return 1; };
+        if kind == TOKEN_FALSE { return 0; };
+        reject(&source, tokens[name].byteOffset, ERROR_TYPE);
+    };
+    if kind !== TOKEN_DECIMAL { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
+    let value = integerLiteral(&source, &tokens, name, mem[arm + NODE_THIRD] > 0);
+    if typeCode == TOKEN_BYTE && (value < 0 || value > 255) {
+        reject(&source, tokens[name].byteOffset, ERROR_BYTE_RANGE);
+    };
+    return value;
+};
+
+let warnShadowedMatchArm = function(source: &GrowBuffer<Integer32>, offset: Integer32): Integer32 {
+    diagnosticLocation(&source, offset);
+    return diagnosticText(b": warning: unreachable match branch\n");
+};
+
+let shadowedScalarArm = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
+        tokens: &GrowBuffer<Token>, first: Integer32, arm: Integer32, value: Integer32, typeCode: Integer32): Boolean {
     hold previous: *Integer32 = first;
     while previous !== arm {
-        if integerMatchLabel(&mem, &source, &tokens, previous) == value {
-            diagnosticLocation(&source, tokens[mem[arm + NODE_TOKEN]].byteOffset);
-            diagnosticText(b": warning: unreachable match branch\n");
+        if scalarMatchLabel(&mem, &source, &tokens, previous, typeCode) == value {
+            warnShadowedMatchArm(&source, tokens[mem[arm + NODE_TOKEN]].byteOffset);
             return true;
         };
         previous = mem[previous + NODE_NEXT];
@@ -3444,18 +3468,25 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             first, EVAL_VALUE, depth + 1);
         if subject.flow !== 0 { return subject; };
         if mem[node + NODE_THIRD] > 0 {
-            if subject.typeCode !== TOKEN_INTEGER32 { reject(&source, offset, ERROR_TYPE); };
+            let domainSize = matchDomainSize(&source, subject.typeCode, offset);
             hold candidate: *Integer32 = second;
             hold selectedValueArm: *Integer32 = 0;
+            hold covered: *Integer32 = 0;
             while candidate > 0 && tokens[mem[candidate + NODE_TOKEN]].kind !== TOKEN_OTHERWISE {
-                let label = integerMatchLabel(&mem, &source, &tokens, candidate);
-                if !shadowedIntegerArm(&mem, &source, &tokens, second, candidate, label) && subject.data == label {
-                    selectedValueArm = candidate;
+                let label = scalarMatchLabel(&mem, &source, &tokens, candidate, subject.typeCode);
+                if !shadowedScalarArm(&mem, &source, &tokens, second, candidate, label, subject.typeCode) {
+                    covered = covered + 1;
+                    if subject.data == label { selectedValueArm = candidate; };
                 };
                 candidate = mem[candidate + NODE_NEXT];
             };
-            if candidate == 0 { reject(&source, offset, ERROR_INCOMPLETE_MATCH); };
+            let exhaustive = domainSize > 0 && covered == domainSize;
+            if exhaustive && candidate > 0 {
+                warnShadowedMatchArm(&source, tokens[mem[candidate + NODE_TOKEN]].byteOffset);
+            };
+            if candidate == 0 && !exhaustive { reject(&source, offset, ERROR_INCOMPLETE_MATCH); };
             if selectedValueArm == 0 { selectedValueArm = candidate; };
+            if selectedValueArm == 0 { reject(&source, offset, ERROR_TYPE); };
             let valueResult = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
                 mem[mem[selectedValueArm + NODE_SECOND] + NODE_FIRST], EVAL_STATEMENTS, depth + 1);
             if valueResult.flow == TOKEN_YIELD || valueResult.flow == NODE_BRANCH_RESULT {
@@ -3851,24 +3882,30 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 };
             };
             if controlKind == TOKEN_MATCH && mem[control + NODE_THIRD] > 0 {
-                requireType(&source, subject, TOKEN_INTEGER32, tokens[token].byteOffset);
+                let domainSize = matchDomainSize(&source, subject.typeCode, tokens[token].byteOffset);
                 let firstArm = mem[control + NODE_SECOND];
                 hold arm: *Integer32 = firstArm;
                 (*codegen).yieldScope = control;
                 (*codegen).ifScope = control;
                 hold complete: *Boolean = false;
+                hold covered: *Integer32 = 0;
                 while arm > 0 {
                     let name = mem[arm + NODE_TOKEN];
                     let fallback = tokens[name].kind == TOKEN_OTHERWISE;
                     hold next: *Integer32 = 0;
                     if fallback {
+                        if domainSize > 0 && covered == domainSize {
+                            warnShadowedMatchArm(&source, tokens[name].byteOffset);
+                            break;
+                        };
                         complete = true;
                     } else {
-                        let label = integerMatchLabel(&mem, &source, &tokens, arm);
-                        if shadowedIntegerArm(&mem, &source, &tokens, firstArm, arm, label) {
+                        let label = scalarMatchLabel(&mem, &source, &tokens, arm, subject.typeCode);
+                        if shadowedScalarArm(&mem, &source, &tokens, firstArm, arm, label, subject.typeCode) {
                             arm = mem[arm + NODE_NEXT];
                             continue;
                         };
+                        covered = covered + 1;
                         let yes = freshId(codegen);
                         next = freshId(codegen);
                         let equal = startInstruction(&mem, &output, codegen);
@@ -3903,7 +3940,12 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     if !fallback { emitLabel(&mem, &output, codegen, next); };
                     arm = mem[arm + NODE_NEXT];
                 };
-                if !complete { reject(&source, tokens[token].byteOffset, ERROR_INCOMPLETE_MATCH); };
+                if !complete {
+                    if domainSize == 0 || covered !== domainSize {
+                        reject(&source, tokens[token].byteOffset, ERROR_INCOMPLETE_MATCH);
+                    };
+                    appendBytes(&output, b"  unreachable\n");
+                };
             } else if controlKind == TOKEN_MATCH {
                 let arms = mem[control + NODE_SECOND];
                 let unionType = subject.typeCode;

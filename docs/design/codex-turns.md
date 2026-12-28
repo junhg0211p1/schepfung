@@ -22327,3 +22327,16 @@ Core 1 진행률을 알렸다.
 기존 Core 0 전용 테스트 경로는 유지했다.
 
 </details>
+
+<a id="turn-core-1_14-scalar-match"></a>
+
+<details>
+<summary>184. Boolean과 Byte 값 분기 구현과 푸시</summary>
+
+**사용자 발화** · 좋아! 계속 이어서 구현 커밋 푸시까지 해죠
+
+**최종 응답 요지** · 불리언과 바이트 값 분기와 전체 값 처리 여부를
+검증해 `core-1_14`로 커밋하고 푸시했다. Core 1 테스트 결과와
+진행률을 알렸다.
+
+</details>

@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_14-scalar-match)에
+  따라 값 분기의 검사 대상을 `Boolean`과 `Byte`로 넓혔다.
+  전체 값을 명시한 경우에는 `otherwise` 없이 완전하며, 값 범위와
+  중복 일치 여부는 런타임 및 컴파일 시점의 분기에서 같은 규칙으로 검사한다.
+
 - [Core 0 예제 검증 분리 요청](codex-turns.md#turn-core1-validation-without-core0-examples)에
   따라 Core 1 검증은 현재 LLVM seed의 셀프호스팅과 현재 사용자 프로그램을
   대상으로 한다. Core 0 예제와 옛 문법의 진단은 Core 1 검증 기준에서 제외한다.
