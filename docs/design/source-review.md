@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 커밋 요청](codex-turns.md#turn-core-1_6-inputline)에 따라
+  앞서 승인한 `inputLine`의 줄 끝 보존, EOF의 빈 문자열, 읽기 결점과
+  UTF-8 결점의 구분을 부트스트랩에 연결했다. 런타임은 결점의 바이트
+  위치를 보관하며, 이 단계의 핸들러에서 해당 필드를 조회하는 기능은 남아 있다.
+
 [사용자 직접 발화](codex://threads/01a2b283-3cb6-7c01-94a3-88f5c807ec76) · [차례별 기록](codex-turns.md#turn-core-1-output-control-operators)
 
 - **확정** · 첫 구간에서 `print`와 `printLine`을 구분했고, 중첩 반복문

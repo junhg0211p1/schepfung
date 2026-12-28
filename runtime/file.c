@@ -239,6 +239,109 @@ int sch_file_print_core_integer_line(int descriptor, int32_t value)
     return sch_file_print_core_integer(descriptor, value, 1);
 }
 
+struct sch_input_string {
+    struct sch_input_string *next;
+    int32_t cells[];
+};
+
+/* Runtime strings can escape their producing call. Keep them alive until
+ * process exit while the bootstrap has no general String ownership tracking. */
+static struct sch_input_string *input_strings;
+static int input_cleanup_registered;
+
+static void free_input_strings(void)
+{
+    while (input_strings != NULL) {
+        struct sch_input_string *current = input_strings;
+        input_strings = current->next;
+        free(current);
+    }
+}
+
+static size_t utf8_width(const uint8_t *bytes, size_t available)
+{
+    uint8_t head = bytes[0];
+    if (head < 0x80) return 1;
+    size_t width;
+    if (head >= 0xc2 && head <= 0xdf) width = 2;
+    else if (head >= 0xe0 && head <= 0xef) width = 3;
+    else if (head >= 0xf0 && head <= 0xf4) width = 4;
+    else return 0;
+    if (available < width) return 0;
+    for (size_t index = 1; index < width; ++index) {
+        if (bytes[index] < 0x80 || bytes[index] > 0xbf) return 0;
+    }
+    if ((head == 0xe0 && bytes[1] < 0xa0) || (head == 0xed && bytes[1] >= 0xa0) ||
+        (head == 0xf0 && bytes[1] < 0x90) || (head == 0xf4 && bytes[1] > 0x8f)) return 0;
+    return width;
+}
+
+void sch_file_input_core_line(int descriptor, struct sch_line_result *result)
+{
+    static const int32_t empty[] = {0};
+    *result = (struct sch_line_result){0};
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    size_t capacity = 0;
+    int error = 0;
+    for (;;) {
+        int byte;
+        error = sch_file_read_byte(descriptor, &byte);
+        if (error != 0 || byte < 0) break;
+        if (size == capacity) {
+            if (capacity > SIZE_MAX / 2) {
+                error = EOVERFLOW;
+                break;
+            }
+            capacity = capacity == 0 ? 256 : capacity * 2;
+            uint8_t *grown = realloc(bytes, capacity);
+            if (grown == NULL) {
+                error = ENOMEM;
+                break;
+            }
+            bytes = grown;
+        }
+        bytes[size++] = (uint8_t)byte;
+        if (byte == '\n') break;
+    }
+    if (error != 0) {
+        *result = (struct sch_line_result){NULL, SCH_LINE_READ_ERROR, error, size};
+    } else if (size == 0) {
+        result->text = empty;
+    } else {
+        size_t count = 0;
+        size_t offset = 0;
+        while (offset < size) {
+            size_t width = utf8_width(bytes + offset, size - offset);
+            if (width == 0) break;
+            offset += width;
+            ++count;
+        }
+        if (offset < size) {
+            *result = (struct sch_line_result){NULL, SCH_LINE_INVALID_UTF8, 0, offset};
+        } else if (count > INT32_MAX ||
+                   size > (SIZE_MAX - sizeof(struct sch_input_string)) / sizeof(int32_t) - 1) {
+            *result = (struct sch_line_result){NULL, SCH_LINE_READ_ERROR, EOVERFLOW, size};
+        } else {
+            struct sch_input_string *line = malloc(sizeof *line + (size + 1) * sizeof(int32_t));
+            if (line == NULL || (!input_cleanup_registered && atexit(free_input_strings) != 0)) {
+                free(line);
+                *result = (struct sch_line_result){NULL, SCH_LINE_READ_ERROR, ENOMEM, size};
+            } else {
+                input_cleanup_registered = 1;
+                line->next = input_strings;
+                input_strings = line;
+                line->cells[0] = (int32_t)count;
+                for (size_t index = 0; index < size; ++index) {
+                    line->cells[index + 1] = bytes[index];
+                }
+                result->text = line->cells;
+            }
+        }
+    }
+    free(bytes);
+}
+
 struct sch_file_owner *sch_file_scope_release(struct sch_file_owner *mark)
 {
     struct sch_file_owner *failures = NULL;

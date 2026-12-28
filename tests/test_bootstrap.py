@@ -432,6 +432,40 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((rejected.returncode, rejected.stdout), (1, b""))
                     self.assertIn(b"error:", rejected.stderr)
 
+    def test_core1_input_line_shares_stream_position_and_handles_defects(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "line.schepf"
+            program = directory / "line"
+            source.write_text("""
+                let first = inputLine()
+                    handle (_: InvalidUTF8Error) "[invalid]"
+                    handle (_: ReadError) quit 7;
+                print(first) handle quit 8;
+                let byte = io::stdin().readByte() handle quit 7;
+                printLine(byte) handle quit 8;
+                print(inputLine(stream: io::stdin()) !! "[fault]") handle quit 8;
+                print(inputLine() handle quit 7) handle quit 8;
+                print(inputLine() handle quit 7) handle quit 8;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            data = "한\0글\r\n".encode() + b"X\xff\nlast"
+            self.assertEqual(self.run_checked(program, input=data),
+                             "한\0글\r\n88\n[fault]last".encode())
+            self.assertEqual(self.run_checked(program, input=b"\xed\xa0\x80\nX"),
+                             b"[invalid]88\n")
+            with (directory / "write-only").open("wb") as stream:
+                failed = subprocess.run([program], stdin=stream, capture_output=True, timeout=30)
+            self.assertEqual((failed.returncode, failed.stdout, failed.stderr), (7, b"", b""))
+
+            rejected = subprocess.run(
+                [compiler], input=b"inputLine(io::stdout());", capture_output=True, timeout=30,
+            )
+            self.assertEqual((rejected.returncode, rejected.stdout), (1, b""))
+            self.assertIn(b"error:", rejected.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
