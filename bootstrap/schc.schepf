@@ -3492,6 +3492,65 @@ let emitTypeValueTest = function(mem: &Buffer, output: &GrowBuffer<Integer32>, c
     return emitEqualityBoolean(&mem, &output, codegen, matches, negated);
 };
 
+let typeTestName = function(expected: Integer32): Integer32 {
+    if expected >= NAMED_TYPE_BASE && !isNullable(expected) { return expected - NAMED_TYPE_BASE; };
+    return 0;
+};
+
+let appendTypeRelation = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
+        actual: Integer32, target: Integer32, sourceType: Integer32, targetType: Integer32,
+        prior: Integer32): Integer32 {
+    let sourceMatches = appendTypeCase(&mem, &output, codegen, actual, sourceType, 0);
+    let targetMatches = appendTypeCase(&mem, &output, codegen, target, targetType, 0);
+    let related = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"and i1 ");
+    emitRegister(&output, sourceMatches);
+    appendBytes(&output, b", ");
+    emitRegister(&output, targetMatches);
+    emitByte(&output, b'\n');
+    let result = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"or i1 ");
+    emitRegister(&output, prior);
+    appendBytes(&output, b", ");
+    emitRegister(&output, related);
+    emitByte(&output, b'\n');
+    return result;
+};
+
+let emitDynamicTypeTest = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
+        syntax: &Buffer<SyntaxNode>, value: EmittedValue, target: Integer32, negated: Boolean): EmittedValue {
+    // Plain values compare their known type. Type values also use declared relations.
+    if value.typeCode !== TYPE_TYPE_VALUE {
+        let equal = appendTypeCase(&mem, &output, codegen, target, value.typeCode, 0);
+        return emitEqualityBoolean(&mem, &output, codegen, equal, negated);
+    };
+    let actual = value.registerId;
+    hold matches: *Integer32 = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"icmp eq i32 ");
+    emitRegister(&output, actual);
+    appendBytes(&output, b", ");
+    emitRegister(&output, target);
+    emitByte(&output, b'\n');
+    hold declaration: *Integer32 = (*codegen).programHead;
+    while declaration > 0 && declaration <= (*codegen).visibleDeclaration {
+        if mem[declaration] == TOKEN_CLASS {
+            let contract = classInterface(&syntax, declaration);
+            if contract > 0 {
+                matches = appendTypeRelation(&mem, &output, codegen, actual, target, declaration, contract, matches);
+            };
+        } else if mem[declaration] == NODE_UNION_DECLARATION {
+            hold member: *Integer32 = mem[declaration + NODE_FIRST];
+            while member > 0 {
+                matches = appendTypeRelation(&mem, &output, codegen, actual, target,
+                    mem[member + NODE_FIRST], declaration, matches);
+                member = mem[member + NODE_NEXT];
+            };
+        };
+        declaration = mem[declaration + NODE_NEXT];
+    };
+    return emitEqualityBoolean(&mem, &output, codegen, matches, negated);
+};
+
 let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &*CodegenState,
         syntax: &Buffer<SyntaxNode>, tokens: &GrowBuffer<Token>, bindings: &Buffer<Binding>,
         flows: &GrowBuffer<FlowState>, heap: &GrowBuffer<Integer32>, node: Integer32, mode: Integer32,
@@ -3529,7 +3588,29 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             if isAggregate(actual) && mem[actual] == NODE_UNION_DECLARATION { actual = heap[value.data]; };
             return evaluated(TYPE_TYPE_VALUE, actual);
         };
-        let target = resolveTypeTestTarget(&mem, &source, codegen, &tokens, second);
+        let name = typeTestName(second);
+        hold target: *Integer32 = second;
+        hold bound: *Boolean = false;
+        if name > 0 {
+            let slot = evalFind(&source, &tokens, &heap, (*codegen).evalHead, name);
+            if slot > 0 {
+                let alias = evalRead(&source, &tokens, &heap, slot, name);
+                if alias.typeCode !== TYPE_TYPE_VALUE { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
+                target = alias.data;
+                bound = true;
+            } else if (*codegen).evalRuntimeConstants {
+                let local = findBinding(&mem, &source, codegen, &tokens, &bindings, name);
+                if local > 0 {
+                    let constant = bindings[local].constantNode;
+                    if constant == 0 { reject(&source, tokens[name].byteOffset, ERROR_RUNTIME_DEPENDENCY); };
+                    let cached = flows[nodeIndex(constant)];
+                    if cached.constantType !== TYPE_TYPE_VALUE { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
+                    target = cached.constantData;
+                    bound = true;
+                };
+            };
+        };
+        if !bound { target = resolveTypeTestTarget(&mem, &source, codegen, &tokens, second); };
         let matches = if value.typeCode == TYPE_TYPE_VALUE actualTypeMatches(&mem, &syntax, value.data, target)
             else value.typeCode == target;
         return evalBoolean(if tokens[token].kind == TOKEN_NOT_IS !matches else matches);
@@ -4561,8 +4642,19 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             if category == TOKEN_GET_TYPE {
                 return emitActualType(&source, &mem, &output, codegen, value, tokens[token].byteOffset);
             };
-            let target = resolveTypeTestTarget(&mem, &source, codegen, &tokens, second);
             let negated = kind == TOKEN_NOT_IS;
+            let name = typeTestName(second);
+            if name > 0 {
+                let slot = findBinding(&mem, &source, codegen, &tokens, &bindings, name);
+                if slot > 0 {
+                    let binding = bindings[slot];
+                    if binding.typeCode !== TYPE_TYPE_VALUE { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
+                    if binding.registerId < 0 { reject(&source, tokens[name].byteOffset, ERROR_UNINITIALIZED); };
+                    let target = emitLoad(&mem, &output, codegen, TYPE_TYPE_VALUE, binding.registerId);
+                    return emitDynamicTypeTest(&mem, &output, codegen, &syntax, value, target, negated);
+                };
+            };
+            let target = resolveTypeTestTarget(&mem, &source, codegen, &tokens, second);
             if value.typeCode == TYPE_TYPE_VALUE {
                 return emitTypeValueTest(&mem, &output, codegen, &syntax, value.registerId, target, negated);
             };

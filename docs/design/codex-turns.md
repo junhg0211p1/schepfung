@@ -22468,3 +22468,16 @@ Core 1 진행률을 알렸다.
 Core 1 진행률을 알렸다.
 
 </details>
+
+<a id="turn-core-1_25-type-target-bindings"></a>
+
+<details>
+<summary>195. 바인딩을 통한 타입 검사</summary>
+
+**사용자 발화** · 좋아! 계속 이어서 구현 커밋 푸시까지 해죠
+
+**최종 응답 요지** · 타입 값이 저장된 바인딩을 `is`와 `!is`의
+오른쪽에 쓸 수 있게 구현했다. 검증 후 `core-1_25`로 커밋하고
+푸시했으며 Core 1 진행률을 알렸다.
+
+</details>

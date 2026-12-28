@@ -1138,6 +1138,44 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_is_accepts_bindings_holding_type_values(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "type-target.schepf"
+            program = directory / "type-target"
+            source.write_text("""
+                let Readable = interface { let read: Method<Self> = method(): Integer32; };
+                let Counter = class @ Readable {
+                    public let read = method(): Integer32 { return 7; };
+                };
+                let Left = record { value: Integer32; };
+                let Right = record { value: Integer32; };
+                let Either = Left | Right;
+                let contract = Readable;
+                let unionType = Either;
+                let counter = Counter();
+                let line = inputLine() handle;
+                hold target = String;
+                if line == null { target = Null; };
+                printLine(getType(line) is target) handle quit 9;
+                printLine("name" is target) handle quit 9;
+                printLine(getType(counter) is contract && counter !is contract) handle quit 9;
+                printLine(Left is unionType && Left !== unionType) handle quit 9;
+                let alias = compile Integer32;
+                printLine(compile (7 is alias)) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"line\n"), b"true\ntrue\ntrue\ntrue\ntrue\n")
+            self.assertEqual(self.run_checked(program, input=b"\xff\n"), b"true\nfalse\ntrue\ntrue\ntrue\n")
+
+            rejected = subprocess.run(
+                [compiler], input=b"let target = 7; 1 is target;", capture_output=True, timeout=30,
+            )
+            self.assertEqual((rejected.returncode, rejected.stdout), (1, b""))
+            self.assertIn(b"error:", rejected.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
