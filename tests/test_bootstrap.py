@@ -503,6 +503,32 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_input_line_handler_fallthrough_is_null(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "line-fallthrough.schepf"
+            program = directory / "line-fallthrough"
+            source.write_text("""
+                let first = inputLine() handle;
+                print(first ?? "first-fault;") handle quit 9;
+                let second = inputLine() handle {
+                    print("handled;") handle quit 9;
+                };
+                print(second ?? "second-fault;") handle quit 9;
+                let third = inputLine()
+                    handle (_: ReadError) quit 7
+                    handle (_: InvalidUTF8Error) null;
+                print(third ?? "third-fault;") handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b""), b"")
+            self.assertEqual(self.run_checked(program, input=b"one\ntwo\nthree"),
+                             b"one\ntwo\nthree")
+            self.assertEqual(self.run_checked(program, input=b"\xff\n\xff\n\xff\n"),
+                             b"first-fault;handled;second-fault;third-fault;")
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

@@ -4119,7 +4119,9 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     let tag = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 1);
                     let failureLabel = freshId(codegen);
                     let successLabel = freshId(codegen);
-                    beginFlow(&mem, &output, codegen, &flows, node, resultType);
+                    // Once all possible defects are handled, the normal and recovery
+                    // paths can join a String with a Null from handler fallthrough.
+                    beginFlow(&mem, &output, codegen, &flows, node, if resultType == TOKEN_STRING 0 else resultType);
                     let bindingBase = beginAssignmentJoin(codegen, &flows, node);
                     let failed = startInstruction(&mem, &output, codegen);
                     if handlesRead && handlesUTF8 { appendBytes(&output, b"icmp ne i32 "); }
@@ -4153,7 +4155,14 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                         let handled = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows,
                             &assignments, &evalHeap, mem[handlerBody + NODE_FIRST], EMIT_STATEMENTS, depth + 1, 0);
                         (*codegen).yieldScope = enclosingYield;
-                        if handled.typeCode !== TYPE_NO_FLOW { reject(&source, tokens[token].byteOffset, ERROR_TYPE); };
+                        if handled.typeCode !== TYPE_NO_FLOW {
+                            if resultType !== TOKEN_STRING {
+                                reject(&source, tokens[token].byteOffset, ERROR_TYPE);
+                            };
+                            let nullValue = emitConstant(&mem, &output, codegen, 0);
+                            addResult(&source, &mem, &output, codegen, &bindings, &flows, &assignments,
+                                node, second, emitted(TOKEN_NULL, nullValue), tokens[token].byteOffset);
+                        };
                     } else {
                         hold status: *Integer32 = 0;
                         if handlerBody > 0 {
