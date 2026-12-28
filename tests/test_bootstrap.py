@@ -529,6 +529,31 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(self.run_checked(program, input=b"\xff\n\xff\n\xff\n"),
                              b"first-fault;handled;second-fault;third-fault;")
 
+    def test_core1_partial_input_line_handler_preserves_null_and_other_defect(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "partial-line-handler.schepf"
+            program = directory / "partial-line-handler"
+            source.write_text("""
+                let first = inputLine() handle (_: InvalidUTF8Error);
+                let resolvedFirst = first handle (_: ReadError) "first-read;";
+                print(resolvedFirst ?? "first-null;") handle quit 9;
+                let second = inputLine() handle (_: ReadError) { yield null; };
+                let resolvedSecond = second handle (_: InvalidUTF8Error) "second-utf8;";
+                print(resolvedSecond ?? "second-null;") handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"one\ntwo"), b"one\ntwo")
+            self.assertEqual(self.run_checked(program, input=b""), b"")
+            self.assertEqual(self.run_checked(program, input=b"\xff\n\xff\n"),
+                             b"first-null;second-utf8;")
+            with (directory / "write-only").open("wb") as stream:
+                result = subprocess.run([program], stdin=stream, capture_output=True, timeout=30)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b"first-read;second-null;", b""))
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

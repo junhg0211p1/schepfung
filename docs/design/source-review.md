@@ -1835,11 +1835,15 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_9-line-residual)에
+  따라 줄 입력의 한 결점을 처리하는 빈 핸들러와 `yield null`을
+  구현했다. 성공값은 유지되고, 일치하는 결점은 널로 복구하며,
+  일치하지 않는 결점은 뒤의 핸들러로 전달한다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_8-line-fallthrough)에
   따라 줄 입력에서 모든 가능한 결점을 처리하는 핸들러의 빈 본문과
   정상 종료에 `null` 결과를 연결했다. 결점 경로의 `null`은 EOF에서
-  반환하는 빈 문자열과 구별된다. 일부 결점만 처리한 뒤 `null`과
-  잔여 결점을 함께 전달하는 경로는 후속 구현 범위다.
+  반환하는 빈 문자열과 구별된다. 일부 결점만 처리하는 경우는 [후속 구현](codex-turns.md#turn-core-1_9-line-residual)에 기록했다.
 
 - [후속 구현과 커밋 요청](codex-turns.md#turn-core-1_7-line-contract)에 따라
   [줄 입력의 반환 계약](io.md#줄-입력)과 두 단일 결점 타입을 함수의 반환,

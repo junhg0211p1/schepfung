@@ -103,6 +103,8 @@ let TOKEN_INPUT_LINE = compile 355;
 let TYPE_LINE_RESULT = compile 356;
 let TYPE_LINE_READ_RESULT = compile 357;
 let TYPE_LINE_UTF8_RESULT = compile 358;
+let TYPE_NULLABLE_LINE_READ_RESULT = compile 359;
+let TYPE_NULLABLE_LINE_UTF8_RESULT = compile 360;
 
 let STANDARD_INPUT = compile 0;
 let STANDARD_OUTPUT = compile 1;
@@ -784,7 +786,17 @@ let expectGrowItem = function(source: &GrowBuffer<Integer32>, parser: &*ParserSt
 };
 
 let isLineResult = function(code: Integer32): Boolean {
-    return code >= TYPE_LINE_RESULT && code <= TYPE_LINE_UTF8_RESULT;
+    return code >= TYPE_LINE_RESULT && code <= TYPE_NULLABLE_LINE_UTF8_RESULT;
+};
+
+let isNullableLineResult = function(code: Integer32): Boolean {
+    return code == TYPE_NULLABLE_LINE_READ_RESULT || code == TYPE_NULLABLE_LINE_UTF8_RESULT;
+};
+
+let nullableLineResult = function(code: Integer32): Integer32 {
+    if code == TYPE_LINE_READ_RESULT { return TYPE_NULLABLE_LINE_READ_RESULT; };
+    if code == TYPE_LINE_UTF8_RESULT { return TYPE_NULLABLE_LINE_UTF8_RESULT; };
+    return code;
 };
 
 let lineDefect = function(source: &GrowBuffer<Integer32>, name: Token): Integer32 {
@@ -2703,7 +2715,10 @@ let emitLineResult = function(source: &GrowBuffer<Integer32>, mem: &Buffer, outp
         appendBytes(&output, b", 0\n");
         return emitted(expected, packed);
     };
-    if value.typeCode == expected || (expected == TYPE_LINE_RESULT && isLineResult(value.typeCode)) {
+    if expected == nullableLineResult(value.typeCode) && isNullableLineResult(expected) {
+        return emitted(expected, value.registerId);
+    };
+    if value.typeCode == expected || (expected == TYPE_LINE_RESULT && isLineResult(value.typeCode) && !isNullableLineResult(value.typeCode)) {
         return emitted(expected, value.registerId);
     };
     reject(&source, offset, ERROR_TYPE);
@@ -2721,7 +2736,16 @@ let addResult = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &
     let ownerSlot = nodeIndex(owner);
     hold region: *FlowState = flows[ownerSlot];
     let numeric = emitNumberResult(&source, &mem, &output, codegen, value, region.expected, offset);
-    let result = emitLineResult(&source, &mem, &output, codegen, numeric, region.expected, offset);
+    hold result: *EmittedValue = numeric;
+    if isLineResult(region.expected) && numeric.typeCode == TOKEN_NULL {
+        region.typeCode = nullableLineResult(region.expected);
+        if !isNullableLineResult(region.typeCode) { reject(&source, offset, ERROR_TYPE); };
+        let packed = startInstruction(&mem, &output, codegen);
+        appendBytes(&output, b"freeze { ptr, i32, i32, i64 } zeroinitializer\n");
+        result = emitted(region.expected, packed);
+    } else {
+        result = emitLineResult(&source, &mem, &output, codegen, numeric, region.expected, offset);
+    };
     if region.expected > 0 {
         if result.typeCode !== region.expected && !hasMember(&mem, region.expected, result.typeCode)
                 && !(region.expected == TYPE_READ_RESULT && isReadResultMember(result.typeCode)) {
@@ -2758,7 +2782,8 @@ let finishFlow = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: 
         let slot = nodeIndex(incoming);
         hold edge: *FlowState = flows[slot];
         emitLabel(&mem, &output, codegen, edge.edgeLabel);
-        if !discard && edge.edgeType !== region.typeCode {
+        if !discard && edge.edgeType !== region.typeCode
+                && !(isLineResult(edge.edgeType) && isNullableLineResult(region.typeCode)) {
             if isNullable(region.typeCode) && edge.edgeType !== TOKEN_NULL {
                 let wrapped = startInstruction(&mem, &output, codegen);
                 appendBytes(&output, b"insertvalue ");
@@ -4110,12 +4135,16 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     if causeName > 0 || !(noType || readType || utf8Type) {
                         reject(&source, tokens[token].byteOffset, ERROR_TYPE);
                     };
-                    let handlesRead = (noType || readType) && value.typeCode !== TYPE_LINE_UTF8_RESULT;
-                    let handlesUTF8 = (noType || utf8Type) && value.typeCode !== TYPE_LINE_READ_RESULT;
+                    let handlesRead = (noType || readType) && value.typeCode !== TYPE_LINE_UTF8_RESULT
+                        && value.typeCode !== TYPE_NULLABLE_LINE_UTF8_RESULT;
+                    let handlesUTF8 = (noType || utf8Type) && value.typeCode !== TYPE_LINE_READ_RESULT
+                        && value.typeCode !== TYPE_NULLABLE_LINE_READ_RESULT;
                     if !handlesRead && !handlesUTF8 { return value; };
                     hold resultType: *Integer32 = TOKEN_STRING;
-                    if !handlesRead && value.typeCode !== TYPE_LINE_UTF8_RESULT { resultType = TYPE_LINE_READ_RESULT; };
-                    if !handlesUTF8 && value.typeCode !== TYPE_LINE_READ_RESULT { resultType = TYPE_LINE_UTF8_RESULT; };
+                    if value.typeCode == TYPE_LINE_RESULT {
+                        if !handlesRead { resultType = TYPE_LINE_READ_RESULT; };
+                        if !handlesUTF8 { resultType = TYPE_LINE_UTF8_RESULT; };
+                    };
                     let tag = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 1);
                     let failureLabel = freshId(codegen);
                     let successLabel = freshId(codegen);
@@ -4141,8 +4170,27 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     if resultType == TOKEN_STRING {
                         success = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 0);
                     };
+                    hold successType: *Integer32 = resultType;
+                    if isNullableLineResult(value.typeCode) {
+                        let present = startInstruction(&mem, &output, codegen);
+                        appendBytes(&output, b"icmp ne ptr ");
+                        emitRegister(&output, success);
+                        appendBytes(&output, b", null\n");
+                        let optional = startInstruction(&mem, &output, codegen);
+                        appendBytes(&output, b"insertvalue { i1, ptr } zeroinitializer, i1 ");
+                        emitRegister(&output, present);
+                        appendBytes(&output, b", 0\n");
+                        let payload = startInstruction(&mem, &output, codegen);
+                        appendBytes(&output, b"insertvalue { i1, ptr } ");
+                        emitRegister(&output, optional);
+                        appendBytes(&output, b", ptr ");
+                        emitRegister(&output, success);
+                        appendBytes(&output, b", 1\n");
+                        success = payload;
+                        successType = NULLABLE_TYPE_BASE + TOKEN_STRING;
+                    };
                     addResult(&source, &mem, &output, codegen, &bindings, &flows, &assignments,
-                        node, node, emitted(resultType, success), tokens[token].byteOffset);
+                        node, node, emitted(successType, success), tokens[token].byteOffset);
                     emitLabel(&mem, &output, codegen, failureLabel);
                     if blockHandler {
                         let parameter = mem[second + NODE_TOKEN];
@@ -4156,9 +4204,6 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                             &assignments, &evalHeap, mem[handlerBody + NODE_FIRST], EMIT_STATEMENTS, depth + 1, 0);
                         (*codegen).yieldScope = enclosingYield;
                         if handled.typeCode !== TYPE_NO_FLOW {
-                            if resultType !== TOKEN_STRING {
-                                reject(&source, tokens[token].byteOffset, ERROR_TYPE);
-                            };
                             let nullValue = emitConstant(&mem, &output, codegen, 0);
                             addResult(&source, &mem, &output, codegen, &bindings, &flows, &assignments,
                                 node, second, emitted(TOKEN_NULL, nullValue), tokens[token].byteOffset);
