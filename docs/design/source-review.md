@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_27-assert)에 따라
+  문장형 `assert`의 `handle quit`과 블록 핸들러를 구현했다.
+  조건이 거짓인 경로에서만 핸들러를 실행하고, 그것이 종료하는 경우
+  성공 경로에서 확인한 기존 타입 정보를 뒤의 문장에 이어 쓴다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_26-type-expressions)에
   따라 `is`와 `!is`에 `getType(...)`과 괄호로 묶은 타입 값 식을
   연결했다. 런타임과 컴파일 시점에 왼쪽부터 피연산자를 평가하며,

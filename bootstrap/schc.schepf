@@ -111,6 +111,7 @@ let TOKEN_STRICT_NOT_EQUAL = compile 363;
 let TOKEN_IS = compile 364;
 let TOKEN_NOT_IS = compile 365;
 let TYPE_TYPE_VALUE = compile 366;
+let TOKEN_ASSERT = compile 367;
 
 let STANDARD_INPUT = compile 0;
 let STANDARD_OUTPUT = compile 1;
@@ -518,6 +519,7 @@ let classifyName = function(source: &GrowBuffer<Integer32>, start: Integer32, si
     if matchesBytes(&source, start, size, b"return") { return TOKEN_RETURN; };
     if matchesBytes(&source, start, size, b"is") { return TOKEN_IS; };
     if matchesBytes(&source, start, size, b"if") { return TOKEN_IF; };
+    if matchesBytes(&source, start, size, b"assert") { return TOKEN_ASSERT; };
     if matchesBytes(&source, start, size, b"else") { return TOKEN_ELSE; };
     if matchesBytes(&source, start, size, b"while") { return TOKEN_WHILE; };
     if matchesBytes(&source, start, size, b"break") { return TOKEN_BREAK; };
@@ -1695,6 +1697,25 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
         advance(parser);
         let result = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_EXPRESSION, PRECEDENCE_ASSIGNMENT, depth + 1);
         return addNode(&source, &mem, parser, &syntax, &tokens, kind, token, result, 0, 0);
+    };
+    if kind == TOKEN_ASSERT && (mode == PARSE_STATEMENT_EXPRESSION || mode == PARSE_TOP_LEVEL_EXPRESSION) {
+        advance(parser);
+        let condition = parseNode(&source, &mem, parser, &syntax, &tokens,
+            PARSE_EXPRESSION, PRECEDENCE_ASSIGNMENT + 1, depth + 1);
+        expect(&source, parser, &tokens, TOKEN_HANDLE);
+        let handlerStart = (*parser).tokenIndex;
+        hold failure: *Integer32 = 0;
+        if current(parser, &tokens) == TOKEN_QUIT {
+            let status = parseNode(&source, &mem, parser, &syntax, &tokens,
+                PARSE_CONTROL_EXPRESSION, PRECEDENCE_ASSIGNMENT, depth + 1);
+            failure = addNode(&source, &mem, parser, &syntax, &tokens, NODE_BLOCK, handlerStart, status, 0, 0);
+        } else {
+            failure = parseNode(&source, &mem, parser, &syntax, &tokens,
+                PARSE_BLOCK, PRECEDENCE_ASSIGNMENT, depth + 1);
+        };
+        let success = addNode(&source, &mem, parser, &syntax, &tokens, NODE_BLOCK, token, 0, 0, 0);
+        let guard = addNode(&source, &mem, parser, &syntax, &tokens, TOKEN_IF, token, condition, success, failure);
+        return addNode(&source, &mem, parser, &syntax, &tokens, NODE_EXPRESSION_STATEMENT, token, guard, 0, 0);
     };
     let expression = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_EXPRESSION, PRECEDENCE_ASSIGNMENT, depth);
     return addNode(&source, &mem, parser, &syntax, &tokens, NODE_EXPRESSION_STATEMENT, token, expression, 0, 0);

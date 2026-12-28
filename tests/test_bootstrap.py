@@ -1210,6 +1210,46 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_assert_runs_failure_handler_and_narrows_success(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "assert.schepf"
+            program = directory / "assert"
+            source.write_text("""
+                let unwrap = function(text: String | Null): String {
+                    assert text !== null handle { return "fallback;"; };
+                    return text;
+                };
+                let condition = function(value: Boolean): Boolean {
+                    print("check;") handle quit 9;
+                    return value;
+                };
+                let text = inputLine() handle;
+                print(unwrap(text)) handle quit 9;
+                assert condition(text !== null) handle quit 7;
+                assert false handle { print("handled;") handle quit 9; };
+                assert false handle quit;
+                print("unreached") handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"line\n"), b"line\ncheck;handled;")
+            failed = subprocess.run([program], input=b"\xff\n", capture_output=True, timeout=30)
+            self.assertEqual((failed.returncode, failed.stdout, failed.stderr),
+                             (7, b"fallback;check;", b""))
+
+            for invalid in (
+                b"assert 1 handle quit 1;",
+                b"assert false handle quit 256;",
+                b"let f = function(text: String | Null): String { "
+                b"assert text !== null handle {}; return text; };",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
