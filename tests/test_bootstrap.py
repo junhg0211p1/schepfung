@@ -3,14 +3,12 @@
 import errno
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD_SCRIPT = ROOT / "scripts" / "bootstrap.sh"
 
 
 class BootstrapTests(unittest.TestCase):
@@ -670,6 +668,45 @@ class BootstrapTests(unittest.TestCase):
                     result = subprocess.run(
                         [compiler], input=declaration + invalid, capture_output=True, timeout=30,
                     )
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
+    def test_core1_integer_match_snapshots_subject_and_skips_shadowed_arms(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "integer-match.schepf"
+            program = directory / "integer-match"
+            source.write_text("""
+                hold a = 1;
+                match a = a + 1 {
+                    1 then a = 9,
+                    2 then a = 3,
+                    3 then a = 4,
+                    otherwise,
+                };
+                printLine(a) handle quit 9;
+                let result = match -2147483648 {
+                    -2147483648 { yield 5; },
+                    -2147483648 then "shadowed",
+                    otherwise 9,
+                };
+                printLine(result) handle quit 9;
+                printLine(compile match 2 { 2 then 7, otherwise 9, }) handle quit 9;
+            """)
+            built = subprocess.run([compiler, "-o", program, source], capture_output=True, timeout=30)
+            self.assertEqual((built.returncode, built.stdout), (0, b""), built.stderr)
+            self.assertEqual(built.stderr.count(b"warning: unreachable match branch"), 1)
+            self.assertEqual(self.run_checked(program), b"3\n5\n7\n")
+
+            for invalid in (
+                b"match 2 { 2 then, };",
+                b"match true { 1 then, otherwise, };",
+                b"match 2 { 2, otherwise, };",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
@@ -1424,22 +1461,25 @@ match getType(next) {
                     if b"; else" not in invalid:
                         self.assertRegex(rejected.stderr, rb"^1:[1-9][0-9]*: error: expected ';'\n$")
 
-    def test_self_hosting_and_core_examples(self):
+    def test_core1_self_hosting(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            self.run_checked(
-                BUILD_SCRIPT, directory, timeout=90, env={**os.environ, "PYTHON": sys.executable},
-            )
+            seed = directory / "seed"
+            self.link_bootstrap(seed)
+            compiler_source = (ROOT / "bootstrap" / "schc.schepf").read_bytes()
+            first_ir = directory / "schc1.ll"
+            first_ir.write_bytes(self.run_checked(seed, input=compiler_source))
+            compiler_one = directory / "schc1"
             compiler_two = directory / "schc"
-            previous_ir = directory / "core0_22.ll"
-            previous_ir.write_bytes(self.run_checked("git", "show", "core-0.22:bootstrap/schc.ll"))
-            previous_compiler = directory / "schc-core0_22"
-            self.link(previous_ir, previous_compiler)
-
-            pre_semicolon_ir = directory / "core0_25_1.ll"
-            pre_semicolon_ir.write_bytes(self.run_checked("git", "show", "core-0.25.1:bootstrap/schc.ll"))
-            pre_semicolon_compiler = directory / "schc-core0_25_1"
-            self.link(pre_semicolon_ir, pre_semicolon_compiler)
+            for generation, ir_path in ((compiler_one, first_ir), (compiler_two, directory / "schc2.ll")):
+                if generation == compiler_two:
+                    ir_path.write_bytes(self.run_checked(compiler_one, input=compiler_source))
+                    self.assertEqual(ir_path.read_bytes(), first_ir.read_bytes())
+                self.run_checked(
+                    "clang", "-O1", "-Wno-override-module", ir_path,
+                    ROOT / "runtime" / "compiler_driver.c", "-o", generation,
+                )
+            self.assertEqual(self.run_checked(compiler_two, input=compiler_source), first_ir.read_bytes())
 
             driver_root = directory / "driver"
             driver_scripts = driver_root / "scripts"
@@ -1448,14 +1488,17 @@ match getType(next) {
             driver = driver_scripts / "emit-llvm.sh"
             driver.write_bytes((ROOT / "scripts" / driver.name).read_bytes())
             source = directory / "optimized.schepf"
-            historical_source = ROOT / "examples" / "core0_19.schepf"
-            source.write_bytes(historical_source.read_bytes().replace(b"print(", b"printLine("))
+            source.write_text("""
+                hold value = 1;
+                if true then value = value + 2;
+                printLine(value) handle quit 1;
+            """)
             optimized_ir = directory / "optimized.ll"
             optimized_ir.write_bytes(self.run_checked("sh", driver, source))
             self.assertNotIn(b"alloca", optimized_ir.read_bytes())
             optimized_program = directory / "optimized"
             self.link(optimized_ir, optimized_program)
-            self.assertEqual(self.run_checked(optimized_program), b"3\n22\n6\n12\n")
+            self.assertEqual(self.run_checked(optimized_program), b"3\n")
 
             invalid_source = directory / "invalid.schepf"
             invalid_source.write_bytes(b"print(1)")
@@ -1465,64 +1508,6 @@ match getType(next) {
             self.assertEqual(rejected.returncode, 1)
             self.assertEqual(rejected.stdout, b"")
             self.assertEqual(rejected.stderr, b"1:9: error: expected ';'\n")
-
-            examples = (
-                ("core0", b"", b"42\ntrue\n-2147483648\n"),
-                ("core0_1", b"", b"42\n"),
-                ("core0_2", b"", b"42\n"),
-                ("core0_3", b"", b"55\n"),
-                ("core0_4", b"", b"52\n"),
-                ("core0_5", b"", b"42\n"),
-                ("core0_6", bytes(range(256)), bytes(range(256))),
-                ("core0_7", b"", b"7\n"),
-                ("core0_8", b"", b"27 / 10 = 2, rest 7\n-2\n-7\n65\n"),
-                ("core0_9", b"", b"42\ntrue\n41\n"),
-                ("core0_10", b"", b"0\n42\n"),
-                ("core0_11", b"", b"42\ntrue\n41\n"),
-                ("value_arguments", b"", b"22\n77\n21\n42\n42\n"),
-                ("core0_12", b"", b"40\n41\n40\n1\n40\ngrown\n"),
-                ("core0_13", b"", b"2\n0\n255\n\x00\xff"),
-                ("core0_14", b"", b"7\n42\nfound\n"),
-                ("core0_15", b"", b"7\n42\n0\nfound\n"),
-                ("core0_16", b"", b"a = 2\nb = 2\na = null\n"),
-                ("core0_17", b"", b"3\n6\n9\n6\n"),
-                ("core0_19", b"", b"3\n22\n6\n12\n"),
-                ("core0_20", b"", b"65\n64\nfalse\n"),
-                ("core0_21", b"", b"5\n0\n2\n1\n1\n3\n"),
-                ("core0_22", b"", b"20\n21\n20\n42\n14\n"),
-                ("core0_24", b"", b"0\n1\n2\ntrue\n"),
-            )
-            historical_failures = {
-                "core0_10": rb"expected 'getType'",
-                "core0_14": rb"expected ';'",
-                "core0_15": rb"expected ';'",
-                "core0_16": rb"hold requires a mutable type annotation[^\n]*",
-            }
-            for example, data, expected in examples:
-                with self.subTest(example=example):
-                    example_ir = directory / "example.ll"
-                    executable = directory / "example"
-                    extension = "schepf" if example in {"core0_15", "core0_16", "core0_17", "core0_19", "core0_20", "core0_21", "core0_22", "core0_24"} else "sch"
-                    program = (ROOT / "examples" / f"{example}.{extension}").read_bytes()
-                    compiler = pre_semicolon_compiler
-                    if example in {"core0_6", "core0_7", "core0_20"}:
-                        compiler = previous_compiler
-                    if example in {"core0_5", "core0_8", "core0_9"}:
-                        # The historical examples use the original implicit buffer borrowing rule.
-                        compiler = directory / "schc-borrow-bridge"
-                    if example in historical_failures:
-                        rejected = subprocess.run(
-                            [compiler_two], input=program, capture_output=True, timeout=30, check=False,
-                        )
-                        self.assertEqual((rejected.returncode, rejected.stdout), (1, b""))
-                        self.assertRegex(
-                            rejected.stderr, rb"^\d+:\d+: error: " + historical_failures[example] + rb"\n$",
-                        )
-                        version = "0_14" if example in {"core0_10", "core0_14"} else "0_16"
-                        compiler = directory / f"schc-core{version}"
-                    example_ir.write_bytes(self.run_checked(compiler, input=program))
-                    self.link(example_ir, executable)
-                    self.assertEqual(self.run_checked(executable, input=data), expected)
 
             invalid_strings = (
                 (rb'let text = "\xC0\xAF";', b"invalid character"),

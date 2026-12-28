@@ -366,7 +366,7 @@ let diagnosticText = function(message: Bytes): Integer32 {
     return 0;
 };
 
-let diagnosticHeader = function(source: &GrowBuffer<Integer32>, offset: Integer32): Integer32 {
+let diagnosticLocation = function(source: &GrowBuffer<Integer32>, offset: Integer32): Integer32 {
     hold line: *Integer32 = 1;
     hold column: *Integer32 = 1;
     hold index: *Integer32 = 0;
@@ -382,6 +382,11 @@ let diagnosticHeader = function(source: &GrowBuffer<Integer32>, offset: Integer3
     errorNumber(line);
     writeErrorByte(b':');
     errorNumber(column);
+    return 0;
+};
+
+let diagnosticHeader = function(source: &GrowBuffer<Integer32>, offset: Integer32): Integer32 {
+    diagnosticLocation(&source, offset);
     return diagnosticText(b": error: ");
 };
 
@@ -427,6 +432,7 @@ let rejectExpected = function(source: &GrowBuffer<Integer32>, offset: Integer32,
     } else {
         hold description: *Bytes = b"a different token";
         if kind == TOKEN_IDENTIFIER { description = b"an identifier"; };
+        if kind == TOKEN_DECIMAL { description = b"an integer literal"; };
         if kind == TOKEN_ELSE { description = b"'else'"; };
         if kind == TOKEN_GET_TYPE { description = b"'getType'"; };
         if kind == TOKEN_BUFFER_TYPE { description = b"'Buffer'"; };
@@ -1308,24 +1314,29 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
     };
     if mode == PARSE_CONTROL_EXPRESSION && kind == TOKEN_MATCH {
         advance(parser);
-        expect(&source, parser, &tokens, TOKEN_GET_TYPE);
-        expect(&source, parser, &tokens, b'(');
+        let typeMatch = accept(parser, &tokens, TOKEN_GET_TYPE) > 0;
         hold localName: *Integer32 = 0;
-        if accept(parser, &tokens, TOKEN_LET) > 0 {
-            localName = expect(&source, parser, &tokens, TOKEN_IDENTIFIER);
-            expect(&source, parser, &tokens, b'=');
-        };
-        let value = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_EXPRESSION, PRECEDENCE_ASSIGNMENT, depth + 1);
-        expect(&source, parser, &tokens, b')');
-        if localName == 0 {
-            hold target: *Integer32 = value;
-            if mem[value] == NODE_BINARY && tokens[mem[value + NODE_TOKEN]].kind == b'=' {
-                target = nodePart(&mem, &syntax, value, 0);
+        hold value: *Integer32 = 0;
+        if typeMatch {
+            expect(&source, parser, &tokens, b'(');
+            if accept(parser, &tokens, TOKEN_LET) > 0 {
+                localName = expect(&source, parser, &tokens, TOKEN_IDENTIFIER);
+                expect(&source, parser, &tokens, b'=');
             };
-            if mem[target] !== NODE_ATOM || tokens[mem[target + NODE_TOKEN]].kind !== TOKEN_IDENTIFIER {
-                reject(&source, tokens[mem[target + NODE_TOKEN]].byteOffset, ERROR_SYNTAX);
+            value = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_EXPRESSION, PRECEDENCE_ASSIGNMENT, depth + 1);
+            expect(&source, parser, &tokens, b')');
+            if localName == 0 {
+                hold target: *Integer32 = value;
+                if mem[value] == NODE_BINARY && tokens[mem[value + NODE_TOKEN]].kind == b'=' {
+                    target = nodePart(&mem, &syntax, value, 0);
+                };
+                if mem[target] !== NODE_ATOM || tokens[mem[target + NODE_TOKEN]].kind !== TOKEN_IDENTIFIER {
+                    reject(&source, tokens[mem[target + NODE_TOKEN]].byteOffset, ERROR_SYNTAX);
+                };
+                localName = mem[target + NODE_TOKEN];
             };
-            localName = mem[target + NODE_TOKEN];
+        } else {
+            value = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_EXPRESSION, PRECEDENCE_ASSIGNMENT, depth + 1);
         };
         expect(&source, parser, &tokens, b'{');
         hold head: *Integer32 = 0;
@@ -1334,7 +1345,13 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             let armKind = current(parser, &tokens);
             hold typeName: *Integer32 = 0;
             let fallback = armKind == TOKEN_OTHERWISE;
-            if fallback || armKind == TOKEN_INTEGER32 || armKind == TOKEN_BYTE || armKind == TOKEN_STRING
+            hold negative: *Integer32 = 0;
+            if fallback {
+                typeName = advance(parser);
+            } else if !typeMatch {
+                negative = accept(parser, &tokens, b'-');
+                typeName = expect(&source, parser, &tokens, TOKEN_DECIMAL);
+            } else if armKind == TOKEN_INTEGER32 || armKind == TOKEN_BYTE || armKind == TOKEN_STRING
                     || armKind == TOKEN_NULL_TYPE || armKind == TOKEN_READ_ERROR {
                 typeName = advance(parser);
             } else {
@@ -1351,7 +1368,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
                 block = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_BLOCK, PRECEDENCE_ASSIGNMENT, depth + 1);
             };
             expect(&source, parser, &tokens, b',');
-            let arm = addNode(&source, &mem, parser, &syntax, &tokens, NODE_MATCH_ARM, typeName, localName, block, 0);
+            let arm = addNode(&source, &mem, parser, &syntax, &tokens, NODE_MATCH_ARM, typeName, localName, block, negative);
             head = appendNode(&mem, head, tail, arm);
             tail = arm;
             if fallback && current(parser, &tokens) !== b'}' {
@@ -1359,7 +1376,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             };
         };
         expect(&source, parser, &tokens, b'}');
-        return addNode(&source, &mem, parser, &syntax, &tokens, TOKEN_MATCH, token, value, head, 0);
+        return addNode(&source, &mem, parser, &syntax, &tokens, TOKEN_MATCH, token, value, head, if typeMatch 0 else 1);
     };
     if (kind == TOKEN_BREAK) || (kind == TOKEN_CONTINUE) {
         advance(parser);
@@ -1706,6 +1723,25 @@ let integerLiteral = function(source: &GrowBuffer<Integer32>,
     };
     if negativeFlag { return result; };
     return 0 - result;
+};
+
+let integerMatchLabel = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
+        tokens: &GrowBuffer<Token>, arm: Integer32): Integer32 {
+    return integerLiteral(&source, &tokens, mem[arm + NODE_TOKEN], mem[arm + NODE_THIRD] > 0);
+};
+
+let shadowedIntegerArm = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
+        tokens: &GrowBuffer<Token>, first: Integer32, arm: Integer32, value: Integer32): Boolean {
+    hold previous: *Integer32 = first;
+    while previous !== arm {
+        if integerMatchLabel(&mem, &source, &tokens, previous) == value {
+            diagnosticLocation(&source, tokens[mem[arm + NODE_TOKEN]].byteOffset);
+            diagnosticText(b": warning: unreachable match branch\n");
+            return true;
+        };
+        previous = mem[previous + NODE_NEXT];
+    };
+    return false;
 };
 
 let emitConstant = function(mem: &Buffer,
@@ -3407,6 +3443,27 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         let subject = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
             first, EVAL_VALUE, depth + 1);
         if subject.flow !== 0 { return subject; };
+        if mem[node + NODE_THIRD] > 0 {
+            if subject.typeCode !== TOKEN_INTEGER32 { reject(&source, offset, ERROR_TYPE); };
+            hold candidate: *Integer32 = second;
+            hold selectedValueArm: *Integer32 = 0;
+            while candidate > 0 && tokens[mem[candidate + NODE_TOKEN]].kind !== TOKEN_OTHERWISE {
+                let label = integerMatchLabel(&mem, &source, &tokens, candidate);
+                if !shadowedIntegerArm(&mem, &source, &tokens, second, candidate, label) && subject.data == label {
+                    selectedValueArm = candidate;
+                };
+                candidate = mem[candidate + NODE_NEXT];
+            };
+            if candidate == 0 { reject(&source, offset, ERROR_INCOMPLETE_MATCH); };
+            if selectedValueArm == 0 { selectedValueArm = candidate; };
+            let valueResult = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
+                mem[mem[selectedValueArm + NODE_SECOND] + NODE_FIRST], EVAL_STATEMENTS, depth + 1);
+            if valueResult.flow == TOKEN_YIELD || valueResult.flow == NODE_BRANCH_RESULT {
+                return evaluated(valueResult.typeCode, valueResult.data);
+            };
+            if valueResult.flow == 0 { return evaluated(TOKEN_NULL, 0); };
+            return valueResult;
+        };
         if !isAggregate(subject.typeCode) || mem[subject.typeCode] !== NODE_UNION_DECLARATION {
             reject(&source, offset, ERROR_TYPE);
         };
@@ -3724,7 +3781,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             hold subject: *EmittedValue = emitted(0, 0);
             if controlKind !== TOKEN_SCOPE {
                 let input = mem[control + NODE_FIRST];
-                if controlKind == TOKEN_MATCH && mem[input] == NODE_ATOM {
+                if controlKind == TOKEN_MATCH && mem[control + NODE_THIRD] == 0 && mem[input] == NODE_ATOM {
                     let binding = findBinding(&mem, &source, codegen, &tokens, &bindings, mem[input + NODE_TOKEN]);
                     if binding > 0 && isOptionalFile(bindings[binding].typeCode) {
                         subject = emitted(bindings[binding].typeCode, bindings[binding].registerId);
@@ -3793,7 +3850,61 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     branch = branch + 1;
                 };
             };
-            if controlKind == TOKEN_MATCH {
+            if controlKind == TOKEN_MATCH && mem[control + NODE_THIRD] > 0 {
+                requireType(&source, subject, TOKEN_INTEGER32, tokens[token].byteOffset);
+                let firstArm = mem[control + NODE_SECOND];
+                hold arm: *Integer32 = firstArm;
+                (*codegen).yieldScope = control;
+                (*codegen).ifScope = control;
+                hold complete: *Boolean = false;
+                while arm > 0 {
+                    let name = mem[arm + NODE_TOKEN];
+                    let fallback = tokens[name].kind == TOKEN_OTHERWISE;
+                    hold next: *Integer32 = 0;
+                    if fallback {
+                        complete = true;
+                    } else {
+                        let label = integerMatchLabel(&mem, &source, &tokens, arm);
+                        if shadowedIntegerArm(&mem, &source, &tokens, firstArm, arm, label) {
+                            arm = mem[arm + NODE_NEXT];
+                            continue;
+                        };
+                        let yes = freshId(codegen);
+                        next = freshId(codegen);
+                        let equal = startInstruction(&mem, &output, codegen);
+                        appendBytes(&output, b"icmp eq i32 ");
+                        emitRegister(&output, subject.registerId);
+                        appendBytes(&output, b", ");
+                        emitNumber(&output, label);
+                        appendBytes(&output, b"\n  br i1 ");
+                        emitRegister(&output, equal);
+                        appendBytes(&output, b", label ");
+                        emitLabelRef(&output, yes);
+                        appendBytes(&output, b", label ");
+                        emitLabelRef(&output, next);
+                        emitByte(&output, b'\n');
+                        emitLabel(&mem, &output, codegen, yes);
+                    };
+                    let block = mem[arm + NODE_SECOND];
+                    let result = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings,
+                        &flows, &assignments, &evalHeap, mem[block + NODE_FIRST], EMIT_STATEMENTS, depth + 1, 0);
+                    if result.typeCode !== TYPE_NO_FLOW {
+                        if captured {
+                            let nullValue = emitConstant(&mem, &output, codegen, 0);
+                            addResult(&source, &mem, &output, codegen, &bindings, &flows, &assignments,
+                                control, arm, emitted(TOKEN_NULL, nullValue), tokens[name].byteOffset);
+                        } else {
+                            recordAssignmentEdge(codegen, &bindings, &flows, &assignments, control);
+                            jump(&mem, &output, codegen, end);
+                            fallthrough = true;
+                        };
+                    };
+                    (*codegen).bindingEnd = bindingBase;
+                    if !fallback { emitLabel(&mem, &output, codegen, next); };
+                    arm = mem[arm + NODE_NEXT];
+                };
+                if !complete { reject(&source, tokens[token].byteOffset, ERROR_INCOMPLETE_MATCH); };
+            } else if controlKind == TOKEN_MATCH {
                 let arms = mem[control + NODE_SECOND];
                 let unionType = subject.typeCode;
                 let optionalScalar = unionType == NULLABLE_TYPE_BASE + TOKEN_BYTE

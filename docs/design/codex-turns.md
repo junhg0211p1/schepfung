@@ -22301,3 +22301,29 @@ Core 1 진행률을 알렸다.
 Core 1 진행률을 알렸다.
 
 </details>
+
+<a id="turn-core-1_13-integer-match"></a>
+
+<details>
+<summary>182. Integer32 값 분기 초기 구현과 푸시</summary>
+
+**사용자 발화** · 좋아! 계속 이어서 구현 커밋 푸시까지 해죠
+
+**최종 응답 요지** · 정수 리터럴 값 분기에서 검사 대상을 한 번 평가하고,
+첫 일치만 실행하며, 가려진 분기를 경고하도록 구현했다. 검증한 변경을
+`core-1_13`으로 커밋해 푸시했고 Core 1 진행률을 알렸다.
+
+</details>
+
+<a id="turn-core1-validation-without-core0-examples"></a>
+
+<details>
+<summary>183. Core 1과 Core 0 예제 검증 분리</summary>
+
+**사용자 발화** · core 0 예제는 테스트안해도돼 !!! core 1이랑 core 0은 다른거라고 생각하고 개발해줘 ~
+
+**최종 응답 요지** · Core 1 부트스트랩 검증에서 Core 0 예제 실행과
+과거 구문 진단을 제거하고 현재 LLVM seed로 셀프호스팅을 검증했다.
+기존 Core 0 전용 테스트 경로는 유지했다.
+
+</details>

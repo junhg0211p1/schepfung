@@ -1835,6 +1835,15 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [Core 0 예제 검증 분리 요청](codex-turns.md#turn-core1-validation-without-core0-examples)에
+  따라 Core 1 검증은 현재 LLVM seed의 셀프호스팅과 현재 사용자 프로그램을
+  대상으로 한다. Core 0 예제와 옛 문법의 진단은 Core 1 검증 기준에서 제외한다.
+
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_13-integer-match)에
+  따라 [값 분기 규칙](syntax.md)의 초기 범위로 `Integer32` 검사 대상과
+  정수 리터럴 분기를 구현했다. 검사 대상 평가 후 첫 일치만 실행하고,
+  같은 값으로 가려진 분기는 경고하고 결과 타입에서 제외한다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_12-string-match)에
   따라 `String | Null`을 기존 `match getType(...)`으로 분기하고
   해당 분기에서 `String` 또는 `Null`로 사용할 수 있게 했다.
