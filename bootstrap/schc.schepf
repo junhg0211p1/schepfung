@@ -295,6 +295,7 @@ let SyntaxNode = EmptyNode | WhileNode | CallNode | BinaryNode | ClassNode | Cla
 
 let EmittedValue = record { typeCode: Integer32; registerId: Integer32; };
 let EvaluatedValue = record { typeCode: Integer32; data: Integer32; flow: Integer32; targetLoop: Integer32; };
+let MatchLabel = record { typeCode: Integer32; data: Integer32; };
 
 // Every control expression can own a join, and every terminating AST node can
 // contribute an incoming edge. Both are indexed by the corresponding node.
@@ -1450,7 +1451,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             hold typeName: *Integer32 = 0;
             let fallback = armKind == TOKEN_OTHERWISE;
             hold negative: *Integer32 = 0;
-            if fallback || (!typeMatch && (armKind == TOKEN_TRUE || armKind == TOKEN_FALSE
+            if fallback || (!typeMatch && (armKind == TOKEN_TRUE || armKind == TOKEN_FALSE || armKind == TOKEN_NULL
                     || armKind == TOKEN_STRING_LITERAL)) {
                 typeName = advance(parser);
             } else if !typeMatch {
@@ -1859,33 +1860,47 @@ let integerLiteral = function(source: &GrowBuffer<Integer32>,
     return 0 - result;
 };
 
+let isNullable = function(code: Integer32): Boolean {
+    return NULLABLE_TYPE_BASE < code;
+};
+
 let matchDomainSize = function(source: &GrowBuffer<Integer32>, typeCode: Integer32, offset: Integer32): Integer32 {
-    if typeCode == TOKEN_BOOLEAN { return 2; };
-    if typeCode == TOKEN_BYTE { return 256; };
-    if typeCode == TOKEN_INTEGER32 || typeCode == TOKEN_STRING { return 0; };
+    if typeCode == TOKEN_NULL { return 1; };
+    let nullable = isNullable(typeCode);
+    let base = if nullable typeCode - NULLABLE_TYPE_BASE else typeCode;
+    let extra = if nullable 1 else 0;
+    if base == TOKEN_BOOLEAN { return 2 + extra; };
+    if base == TOKEN_BYTE { return 256 + extra; };
+    if base == TOKEN_INTEGER32 || base == TOKEN_STRING { return 0; };
     reject(&source, offset, ERROR_TYPE);
     return 0;
 };
 
 let scalarMatchLabel = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
-        tokens: &GrowBuffer<Token>, arm: Integer32, typeCode: Integer32): Integer32 {
+        tokens: &GrowBuffer<Token>, arm: Integer32, typeCode: Integer32): MatchLabel {
     let name = mem[arm + NODE_TOKEN];
     let kind = tokens[name].kind;
-    if typeCode == TOKEN_STRING {
-        if kind !== TOKEN_STRING_LITERAL { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
-        return name;
+    if kind == TOKEN_NULL {
+        if typeCode !== TOKEN_NULL && !isNullable(typeCode) { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
+        return MatchLabel { typeCode: TOKEN_NULL, data: 0 };
     };
-    if typeCode == TOKEN_BOOLEAN {
-        if kind == TOKEN_TRUE { return 1; };
-        if kind == TOKEN_FALSE { return 0; };
+    if typeCode == TOKEN_NULL { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
+    let base = if isNullable(typeCode) typeCode - NULLABLE_TYPE_BASE else typeCode;
+    if base == TOKEN_STRING {
+        if kind !== TOKEN_STRING_LITERAL { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
+        return MatchLabel { typeCode: TOKEN_STRING, data: name };
+    };
+    if base == TOKEN_BOOLEAN {
+        if kind == TOKEN_TRUE { return MatchLabel { typeCode: TOKEN_BOOLEAN, data: 1 }; };
+        if kind == TOKEN_FALSE { return MatchLabel { typeCode: TOKEN_BOOLEAN, data: 0 }; };
         reject(&source, tokens[name].byteOffset, ERROR_TYPE);
     };
     if kind !== TOKEN_DECIMAL { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
     let value = integerLiteral(&source, &tokens, name, mem[arm + NODE_THIRD] > 0);
-    if typeCode == TOKEN_BYTE && (value < 0 || value > 255) {
+    if base == TOKEN_BYTE && (value < 0 || value > 255) {
         reject(&source, tokens[name].byteOffset, ERROR_BYTE_RANGE);
     };
-    return value;
+    return MatchLabel { typeCode: base, data: value };
 };
 
 let sameStringLiteral = function(source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
@@ -1903,9 +1918,10 @@ let sameStringLiteral = function(source: &GrowBuffer<Integer32>, tokens: &GrowBu
 };
 
 let sameMatchLabel = function(source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
-        left: Integer32, right: Integer32, typeCode: Integer32): Boolean {
-    if typeCode == TOKEN_STRING { return sameStringLiteral(&source, &tokens, left, right); };
-    return left == right;
+        left: MatchLabel, right: MatchLabel): Boolean {
+    if left.typeCode !== right.typeCode { return false; };
+    if left.typeCode == TOKEN_STRING { return sameStringLiteral(&source, &tokens, left.data, right.data); };
+    return left.data == right.data;
 };
 
 let warnShadowedMatchArm = function(source: &GrowBuffer<Integer32>, offset: Integer32): Integer32 {
@@ -1914,11 +1930,11 @@ let warnShadowedMatchArm = function(source: &GrowBuffer<Integer32>, offset: Inte
 };
 
 let shadowedScalarArm = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
-        tokens: &GrowBuffer<Token>, first: Integer32, arm: Integer32, value: Integer32, typeCode: Integer32): Boolean {
+        tokens: &GrowBuffer<Token>, first: Integer32, arm: Integer32, value: MatchLabel, typeCode: Integer32): Boolean {
     hold previous: *Integer32 = first;
     while previous !== arm {
         let prior = scalarMatchLabel(&mem, &source, &tokens, previous, typeCode);
-        if sameMatchLabel(&source, &tokens, prior, value, typeCode) {
+        if sameMatchLabel(&source, &tokens, prior, value) {
             warnShadowedMatchArm(&source, tokens[mem[arm + NODE_TOKEN]].byteOffset);
             return true;
         };
@@ -2037,10 +2053,6 @@ let isBorrow = function(code: Integer32): Boolean {
 
 let isBuffer = function(code: Integer32): Boolean {
     return code == TOKEN_BUFFER_TYPE || (code < 0 && !isBufferBorrow(code)) || isGrow(code);
-};
-
-let isNullable = function(code: Integer32): Boolean {
-    return NULLABLE_TYPE_BASE < code;
 };
 
 let strictEqualityBase = function(source: &GrowBuffer<Integer32>, typeCode: Integer32, offset: Integer32): Integer32 {
@@ -3934,6 +3946,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         if subject.flow !== 0 { return subject; };
         if mem[node + NODE_THIRD] > 0 {
             let domainSize = matchDomainSize(&source, subject.typeCode, offset);
+            let subjectLabel = MatchLabel { typeCode: subject.typeCode, data: subject.data };
             hold candidate: *Integer32 = second;
             hold selectedValueArm: *Integer32 = 0;
             hold covered: *Integer32 = 0;
@@ -3941,7 +3954,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
                 let label = scalarMatchLabel(&mem, &source, &tokens, candidate, subject.typeCode);
                 if !shadowedScalarArm(&mem, &source, &tokens, second, candidate, label, subject.typeCode) {
                     covered = covered + 1;
-                    if sameMatchLabel(&source, &tokens, subject.data, label, subject.typeCode) { selectedValueArm = candidate; };
+                    if sameMatchLabel(&source, &tokens, subjectLabel, label) { selectedValueArm = candidate; };
                 };
                 candidate = mem[candidate + NODE_NEXT];
             };
@@ -4426,6 +4439,46 @@ let narrowComparisonCondition = function(mem: &Buffer, source: &GrowBuffer<Integ
     return narrowComparedBinding(&mem, &source, &output, codegen, &tokens, &bindings, second, first, strict, truth == equality);
 };
 
+let emitScalarMatchTest = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
+        subject: EmittedValue, label: MatchLabel): Integer32 {
+    if label.typeCode == TOKEN_NULL {
+        let present = emitPresence(&mem, &output, codegen, subject);
+        let absent = startInstruction(&mem, &output, codegen);
+        appendBytes(&output, b"xor i1 ");
+        emitRegister(&output, present);
+        appendBytes(&output, b", true\n");
+        return absent;
+    };
+    if label.typeCode == TOKEN_STRING {
+        let text = emitStringPointer(&mem, &output, codegen, subject);
+        let equal = startInstruction(&mem, &output, codegen);
+        appendBytes(&output, b"call i1 @sch.string.equal(ptr ");
+        emitRegister(&output, text);
+        appendBytes(&output, b", ptr @.bytes.");
+        emitNumber(&output, label.data);
+        appendBytes(&output, b")\n");
+        return equal;
+    };
+    let nullable = isNullable(subject.typeCode);
+    hold payload: *Integer32 = subject.registerId;
+    if nullable { payload = extractCell(&mem, &output, codegen, subject.typeCode, payload, 1); };
+    let equal = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"icmp eq i32 ");
+    emitRegister(&output, payload);
+    appendBytes(&output, b", ");
+    emitNumber(&output, label.data);
+    emitByte(&output, b'\n');
+    if !nullable { return equal; };
+    let present = emitPresence(&mem, &output, codegen, subject);
+    let matches = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"select i1 ");
+    emitRegister(&output, present);
+    appendBytes(&output, b", i1 ");
+    emitRegister(&output, equal);
+    appendBytes(&output, b", i1 false\n");
+    return matches;
+};
+
 // Expressions, value control, and statement lists recurse into one another.
 let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
@@ -4526,8 +4579,10 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             if controlKind == TOKEN_MATCH && mem[control + NODE_THIRD] > 0 {
                 let domainSize = matchDomainSize(&source, subject.typeCode, tokens[token].byteOffset);
                 let matchOperand = mem[control + NODE_FIRST];
-                let known = knownOperand(&mem, &source, codegen, &tokens, &bindings, &flows, matchOperand);
-                let constantSubject = known.typeCode == subject.typeCode;
+                let known = if subject.typeCode == TOKEN_NULL then evaluated(TOKEN_NULL, 0)
+                    else knownOperand(&mem, &source, codegen, &tokens, &bindings, &flows, matchOperand);
+                let constantSubject = !isNullable(subject.typeCode) && known.typeCode == subject.typeCode;
+                let knownLabel = MatchLabel { typeCode: known.typeCode, data: known.data };
                 hold selected: *Boolean = false;
                 let firstArm = mem[control + NODE_SECOND];
                 hold arm: *Integer32 = firstArm;
@@ -4554,27 +4609,15 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                         };
                         covered = covered + 1;
                         if constantSubject {
-                            if !sameMatchLabel(&source, &tokens, known.data, label, subject.typeCode) {
+                            if !sameMatchLabel(&source, &tokens, knownLabel, label) {
                                 arm = mem[arm + NODE_NEXT];
                                 continue;
                             };
                         } else {
                             let yes = freshId(codegen);
                             next = freshId(codegen);
-                            let equal = startInstruction(&mem, &output, codegen);
-                            if subject.typeCode == TOKEN_STRING {
-                                appendBytes(&output, b"call i1 @sch.string.equal(ptr ");
-                                emitRegister(&output, subject.registerId);
-                                appendBytes(&output, b", ptr @.bytes.");
-                                emitNumber(&output, label);
-                                appendBytes(&output, b")");
-                            } else {
-                                appendBytes(&output, b"icmp eq i32 ");
-                                emitRegister(&output, subject.registerId);
-                                appendBytes(&output, b", ");
-                                emitNumber(&output, label);
-                            };
-                            appendBytes(&output, b"\n  br i1 ");
+                            let equal = emitScalarMatchTest(&mem, &output, codegen, subject, label);
+                            appendBytes(&output, b"  br i1 ");
                             emitRegister(&output, equal);
                             appendBytes(&output, b", label ");
                             emitLabelRef(&output, yes);

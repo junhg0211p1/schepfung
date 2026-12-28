@@ -2,6 +2,8 @@
 
 ## Core 1.0 설계 — 미출시
 
+- 값 `match`에서 `null`을 분기로 지정할 수 있다. 런타임의 널 가능 `Integer32`·`Byte`·`Boolean`·`String`은 널과 실제 값을 구별한다. 널 가능 `Boolean`과 `Byte`는 널까지 포함한 모든 경우를 처리하면 `otherwise`를 생략할 수 있다. 검사 대상이 `Null`인 값 분기는 컴파일 시점에도 지원한다.
+
 - 컴파일 시점 평가에서도 `while`에 붙인 이름을 `break … to …`와 `continue to …`의 대상으로 사용할 수 있다. 이름은 같은 평가·호출 범위에서 현재 위치를 감싸는 반복만 가리킨다.
 
 - 런타임 `while`에 `named`를 붙이고, `break … to …`와 `continue to …`로 현재 위치를 감싸는 반복문을 지정할 수 있다.

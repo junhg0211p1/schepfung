@@ -1835,6 +1835,13 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현 요청](codex-turns.md#turn-baze-core1-33-nullable-match)에 따라
+  [값 분기의 순서·완전성 규칙](syntax.md#확정)을 `Null`과 런타임의 널 가능
+  `Boolean`·`Byte`·`Integer32`·`String`에 적용했다. 널 분기는 `false`, 0,
+  빈 문자열과 다르며, 유한한 값 범위의 완전성 검사에도 포함된다. 컴파일 시점에는
+  검사 대상이 `Null`인 경로를 구현했다. 임의의 합집합이나 결점이 남은 값의 분기는
+  범위에 포함하지 않았다.
+
 - [후속 구현 요청](codex-turns.md#turn-baze-core1-32-compile-named-while)에 따라
   [승인된 이름 해석과 제어 이동](#이름-해석과-제어-이동의-결과-확정)을
   컴파일 시점 `while` 평가에 적용했다. 중첩 반복은 지정된 반복까지 제어

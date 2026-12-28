@@ -750,6 +750,69 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_value_match_distinguishes_null_from_optional_payloads(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "nullable-match.schepf"
+            program = directory / "nullable-match"
+            byte_cases = "\n".join(f"{value} then {value}," for value in range(256))
+            source.write_text(f"""
+                let classifyFlag = function(present: Boolean, value: Boolean): Integer32 {{
+                    let optional = if present then value else null;
+                    return match optional {{ false then 0, null then 2, true then 1, }};
+                }};
+                let classifyNumber = function(present: Boolean, value: Integer32): Integer32 {{
+                    let optional = if present then value else null;
+                    return match optional {{ 0 then 3, null then 4, otherwise 5, }};
+                }};
+                let classifyByte = function(present: Boolean): Integer32 {{
+                    let value: Byte = 255;
+                    let optional = if present then value else null;
+                    return match optional {{ {byte_cases} null then 256, }};
+                }};
+                let text: String | Null = inputLine() handle;
+                let classified = match text {{ "" then 6, null then 7, "한" then 8, otherwise 9, }};
+                let nothing = function(): Null {{
+                    print("seen:") handle quit 9;
+                    return null;
+                }};
+                printLine(classifyFlag(true, false)) handle quit 9;
+                printLine(classifyFlag(true, true)) handle quit 9;
+                printLine(classifyFlag(false, false)) handle quit 9;
+                printLine(classifyNumber(true, 0)) handle quit 9;
+                printLine(classifyNumber(false, 0)) handle quit 9;
+                printLine(classifyNumber(true, 1)) handle quit 9;
+                printLine(classifyByte(true)) handle quit 9;
+                printLine(classifyByte(false)) handle quit 9;
+                printLine(classified) handle quit 9;
+                printLine(match nothing() {{ null then 10, null then "shadowed", }}) handle quit 9;
+                printLine(compile match null {{ null then 11, otherwise "unreachable", }}) handle quit 9;
+            """)
+            built = subprocess.run([compiler, "-o", program, source], capture_output=True, timeout=30)
+            self.assertEqual((built.returncode, built.stdout), (0, b""), built.stderr)
+            self.assertEqual(built.stderr.count(b"warning: unreachable match branch"), 2)
+            for data, classified in ((b"", b"6"), (b"\xff", b"7"), ("한".encode(), b"8"), (b"x", b"9")):
+                with self.subTest(data=data):
+                    self.assertEqual(self.run_checked(program, input=data),
+                                     b"0\n1\n2\n3\n4\n5\n255\n256\n" + classified + b"\nseen:10\n11\n")
+
+            for invalid in (
+                b"match true { null then, otherwise, };",
+                b"match null { true then, otherwise, };",
+                b"let f = function(present: Boolean): Null { let flag = if present then false else null; "
+                b"return match flag { false then, true then, }; };",
+                b"let f = function(present: Boolean): Null { let flag = if present then false else null; "
+                b"return match flag { true then, null then, }; };",
+                b"let f = function(present: Boolean): Null { let value: Byte = 255; "
+                b"let opt = if present then value else null; return match opt { 256 then, otherwise, }; };",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_core1_string_match_compares_decoded_content(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
