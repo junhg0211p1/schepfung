@@ -4453,7 +4453,14 @@ let knownOperand = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codege
         constant = node;
     } else if category == NODE_ATOM && tokens[token].kind == TOKEN_IDENTIFIER {
         let slot = findBinding(&mem, &source, codegen, &tokens, &bindings, token);
-        if slot > 0 { constant = bindings[slot].constantNode; };
+        if slot > 0 { constant = bindings[slot].constantNode; }
+        else {
+            let declaration = findTopLevelValue(&mem, &source, codegen, &tokens, (*codegen).visibleDeclaration, token);
+            if declaration > 0 && mem[declaration] == TOKEN_LET {
+                let initializer = mem[declaration + NODE_SECOND];
+                if mem[initializer] == TOKEN_COMPILE { constant = initializer; };
+            };
+        };
     };
     if constant > 0 {
         let cached = flows[nodeIndex(constant)];
@@ -4705,8 +4712,9 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 let matchOperand = mem[control + NODE_FIRST];
                 let known = if subject.typeCode == TOKEN_NULL then evaluated(TOKEN_NULL, 0)
                     else knownOperand(&mem, &source, codegen, &tokens, &bindings, &flows, matchOperand);
-                let constantSubject = !isNullable(subject.typeCode) && known.typeCode == subject.typeCode;
-                let knownLabel = MatchLabel { typeCode: known.typeCode, data: known.data };
+                let constantSubject = known.typeCode == subject.typeCode;
+                let member = evalScalarMember(&evalHeap, known);
+                let knownLabel = MatchLabel { typeCode: member.typeCode, data: member.data };
                 hold selected: *Boolean = false;
                 let firstArm = mem[control + NODE_SECOND];
                 hold arm: *Integer32 = firstArm;

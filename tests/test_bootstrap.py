@@ -1074,6 +1074,56 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_value_match_excludes_unreachable_nullable_constant_arms(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "nullable-constant-match.schepf"
+            program = directory / "nullable-constant-match"
+            source.write_text(r"""
+                let byte = compile function(value: Byte | Null): Byte | Null { return value; };
+                let present: Byte | Null = compile 0;
+                let absent: Integer32 | Null = compile null;
+                let text: String | Null = compile "한\0";
+                let classify = function(): Integer32 {
+                    let flag: Boolean | Null = compile false;
+                    hold assigned: *Integer32;
+                    match flag { true then, false { assigned = 8; }, null then, };
+                    let fromNull: Integer32 = match absent { 0 then "unreachable", null then 3, otherwise false, };
+                    let fromByte: Integer32 = match present { null then "unreachable", 0 then 4, otherwise false, };
+                    let fallback: Integer32 = match (compile byte(255)) { 0 then false, null then "unreachable", otherwise 5, };
+                    let decoded: Integer32 = match text {
+                        "" then false, null then "unreachable", "\xED\x95\x9C\x00" then 6, otherwise false,
+                    };
+                    return assigned + fromNull + fromByte + fallback + decoded;
+                };
+                let classifyArgument = function(present: Byte | Null): Integer32 {
+                    return match present { 0 then 1, null then 2, otherwise 3, };
+                };
+                printLine(classify()) handle quit 9;
+                hold mutable: *Byte | Null = compile 0;
+                mutable = null;
+                printLine(match mutable { 0 then 1, null then 2, otherwise 3, }) handle quit 9;
+                printLine(classifyArgument(255)) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program), b"26\n2\n3\n")
+
+            for invalid, diagnostic in (
+                (b"let flag: Boolean | Null = compile false; match flag { false then, null then, };",
+                 b"missing match branch"),
+                (b"let byte: Byte | Null = compile null; match byte { null then, 256 then, otherwise, };",
+                 b"outside the Byte range"),
+                (b"let flag: Boolean | Null = compile false; hold value: *Integer32; "
+                 b"match flag { false then, true { value = 1; }, null { value = 2; }, }; printLine(value);",
+                 b"variable may be uninitialized"),
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(diagnostic, result.stderr)
+
     def test_core1_string_match_compares_decoded_content(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

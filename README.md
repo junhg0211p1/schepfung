@@ -29,6 +29,7 @@
 반환 타입, 변수 주석에 `Integer32 | Null`, `Byte | Null`, `Boolean | Null`도 쓸 수 있다.
 컴파일 시점 평가에서는 `Integer32 | Null`, `Byte | Null`, `Boolean | Null`, `String | Null`을
 변수와 함수 계약에 쓰고, 계산 결과를 상수로 사용할 수 있다.
+널 가능 스칼라 상수를 값 `match`로 분기하면 선택된 분기만 결과 타입과 변수 초기화에 반영한다.
 전체 적합성 검증은 아직 남아 있다.
 네이티브 컴파일러 [`schc.schepf`](bootstrap/schc.schepf)는 소스 파일을
 인수로 받는다. 새 체크아웃에서는 Clang 20으로 LLVM 시드와 컴파일러 런타임을 링크한다.

@@ -22723,3 +22723,17 @@ Core 0 표준 문서 정리와 Core 1의 32개 구현 단계를 구분했고, �
 [구현 기록](source-review.md#core-1-출력과-제어-흐름-및-연산자)
 
 </details>
+
+<a id="turn-opencode-core1-38-reachable-nullable-match"></a>
+
+<details>
+<summary>3. 다음 구현 선택과 푸시 요청</summary>
+
+**사용자 발화** · 다음 구현 사항을 알아서 정하고, 구현하고 커밋에 푸시까지 해.
+
+**최종 응답 요지** · 널 가능 스칼라를 담은 `compile` 상수에도 값 `match`의 도달 가능성 분석을
+적용했다. 선택된 분기의 결과와 초기화 경로만 반영하며, 분기 누락과 리터럴 검사는 유지한다.
+현재 포크 브랜치를 작업 대상으로 삼았다.
+[구현 기록](source-review.md#core-1-출력과-제어-흐름-및-연산자)
+
+</details>
