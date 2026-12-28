@@ -1334,7 +1334,8 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             let armKind = current(parser, &tokens);
             hold typeName: *Integer32 = 0;
             let fallback = armKind == TOKEN_OTHERWISE;
-            if fallback || armKind == TOKEN_INTEGER32 || armKind == TOKEN_BYTE || armKind == TOKEN_NULL_TYPE || armKind == TOKEN_READ_ERROR {
+            if fallback || armKind == TOKEN_INTEGER32 || armKind == TOKEN_BYTE || armKind == TOKEN_STRING
+                    || armKind == TOKEN_NULL_TYPE || armKind == TOKEN_READ_ERROR {
                 typeName = advance(parser);
             } else {
                 typeName = expect(&source, parser, &tokens, TOKEN_IDENTIFIER);
@@ -3795,9 +3796,9 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             if controlKind == TOKEN_MATCH {
                 let arms = mem[control + NODE_SECOND];
                 let unionType = subject.typeCode;
-                let optionalByte = unionType == NULLABLE_TYPE_BASE + TOKEN_BYTE
-                    || unionType == NULLABLE_TYPE_BASE + TOKEN_INTEGER32;
-                if unionType !== TYPE_READ_RESULT && unionType !== TYPE_FILE_READ_RESULT && !isOptionalFile(unionType) && !optionalByte {
+                let optionalScalar = unionType == NULLABLE_TYPE_BASE + TOKEN_BYTE
+                    || unionType == NULLABLE_TYPE_BASE + TOKEN_INTEGER32 || unionType == TYPE_NULLABLE_STRING;
+                if unionType !== TYPE_READ_RESULT && unionType !== TYPE_FILE_READ_RESULT && !isOptionalFile(unionType) && !optionalScalar {
                     if !isAggregate(unionType) || mem[unionType] !== NODE_UNION_DECLARATION {
                         reject(&source, tokens[token].byteOffset, ERROR_TYPE);
                     };
@@ -3812,7 +3813,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     appendBytes(&output, b"zext i1 ");
                     emitRegister(&output, absent);
                     appendBytes(&output, b" to i32\n");
-                } else if optionalByte {
+                } else if optionalScalar {
                     let present = extractCell(&mem, &output, codegen, unionType, subject.registerId, 0);
                     let absent = startInstruction(&mem, &output, codegen);
                     appendBytes(&output, b"xor i1 ");
@@ -3843,7 +3844,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                         else {
                             reject(&source, tokens[name].byteOffset, ERROR_TYPE);
                         };
-                    } else if optionalByte {
+                    } else if optionalScalar {
                         if armType == TOKEN_NULL_TYPE {
                             armTag = 1;
                             armType = TOKEN_NULL;
@@ -3885,18 +3886,19 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     emitByte(&output, b'\n');
                     emitLabel(&mem, &output, codegen, yes);
                     hold narrowed: *Integer32 = 0;
-                    if unionType == TYPE_READ_RESULT || unionType == TYPE_FILE_READ_RESULT || optionalByte {
+                    if armType == TOKEN_NULL {
+                        narrowed = emitConstant(&mem, &output, codegen, 0);
+                    } else if unionType == TYPE_READ_RESULT || unionType == TYPE_FILE_READ_RESULT || optionalScalar {
                         narrowed = extractCell(&mem, &output, codegen, unionType, subject.registerId, 1);
-                        let pointer = emitSlot(&mem, &output, codegen, arm);
-                        emitStore(&mem, &output, codegen, narrowed, pointer);
-                        narrowed = pointer;
+                        if armType !== TOKEN_STRING {
+                            let pointer = emitSlot(&mem, &output, codegen, arm);
+                            emitStore(&mem, &output, codegen, narrowed, pointer);
+                            narrowed = pointer;
+                        };
                     } else if isOptionalFile(unionType) {
                         narrowed = subject.registerId;
                     } else {
                         narrowed = unpackRecord(&mem, &output, codegen, subject.registerId, unionType, armType);
-                    };
-                    if armType == TOKEN_NULL {
-                        narrowed = emitConstant(&mem, &output, codegen, 0);
                     };
                     bind(&source, &mem, codegen, &tokens, &bindings, mem[arm + NODE_FIRST], armType, narrowed, false);
                     if (emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows, &assignments, &evalHeap, mem[mem[arm + NODE_SECOND] + NODE_FIRST], EMIT_STATEMENTS, depth + 1, 0).typeCode !== TYPE_NO_FLOW) {
@@ -3915,7 +3917,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     arm = mem[arm + NODE_NEXT];
                     count = count + 1;
                 };
-                let required = if isOptionalFile(unionType) || optionalByte 2 else if unionType == TYPE_READ_RESULT || unionType == TYPE_FILE_READ_RESULT 3 else mem[unionType + NODE_THIRD];
+                let required = if isOptionalFile(unionType) || optionalScalar 2 else if unionType == TYPE_READ_RESULT || unionType == TYPE_FILE_READ_RESULT 3 else mem[unionType + NODE_THIRD];
                 if arm > 0 && count < required {
                     let name = mem[arm + NODE_TOKEN];
                     bind(&source, &mem, codegen, &tokens, &bindings, mem[arm + NODE_FIRST],

@@ -631,6 +631,48 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_match_narrows_nullable_string(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "nullable-string-match.schepf"
+            program = directory / "nullable-string-match"
+            source.write_text("""
+                let render = function(text: String): String { return text; };
+                hold line: *String | Null = inputLine() handle;
+                let result = match getType(line) {
+                    String {
+                        yield render(line);
+                    },
+                    Null then "fault;",
+                };
+                print(result) handle quit 9;
+                let fallback = match getType(let next = inputLine() handle) {
+                    String then render(next),
+                    otherwise "fallback;",
+                };
+                print(fallback) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"one\ntwo"), b"one\ntwo")
+            self.assertEqual(self.run_checked(program, input=b""), b"")
+            self.assertEqual(self.run_checked(program, input=b"\xff\n\xff\n"),
+                             b"fault;fallback;")
+
+            declaration = b"let line: String | Null = null; "
+            for invalid in (
+                b'match getType(line) { String then "incomplete", };',
+                b"match getType(line) { String then, String then, Null then, };",
+                b"match getType(line) { Byte then, Null then, };",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run(
+                        [compiler], input=declaration + invalid, capture_output=True, timeout=30,
+                    )
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

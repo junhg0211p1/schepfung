@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_12-string-match)에
+  따라 `String | Null`을 기존 `match getType(...)`으로 분기하고
+  해당 분기에서 `String` 또는 `Null`로 사용할 수 있게 했다.
+  정상 EOF에서 얻은 빈 문자열은 `String` 분기를 실행한다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_11-nullable-string)에
   따라 줄 입력의 결점을 처리하고 남은 `String | Null`을 함수 선언과
   지역 변수에서 명시할 수 있게 했다. 문자열과 널 값은 이 타입으로
