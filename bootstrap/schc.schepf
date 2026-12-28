@@ -273,6 +273,7 @@ let Binding = record {
     mutableFlag: Boolean;
     initializedBinding: Integer32;
     constantNode: Integer32;
+    narrowedValue: Boolean;
 };
 
 let EmptyNode = record { reserved: Integer32; };
@@ -1837,7 +1838,7 @@ let bind = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
     let slot = (*codegen).bindingEnd;
     if slot >= BINDING_TABLE_CAPACITY { reject(&source, tokens[token].byteOffset, ERROR_RESOURCE_LIMIT); };
     bindings[slot] = Binding {
-        token: token, typeCode: typeCode, registerId: pointer, mutableFlag: mutableFlag, initializedBinding: 0, constantNode: 0,
+        token: token, typeCode: typeCode, registerId: pointer, mutableFlag: mutableFlag, initializedBinding: 0, constantNode: 0, narrowedValue: false,
     };
     (*codegen).bindingEnd = slot + 1;
     return slot;
@@ -3951,6 +3952,55 @@ let emitEvaluated = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codeg
     return emitted(value.typeCode, emitConstant(&mem, &output, codegen, value.data));
 };
 
+// A refinement is local to a control-flow edge. Mutable bindings keep their
+// declared types until the compiler can track writes through every alias.
+let narrowNullCondition = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
+        output: &GrowBuffer<Integer32>, codegen: &*CodegenState, syntax: &Buffer<SyntaxNode>,
+        tokens: &GrowBuffer<Token>, bindings: &Buffer<Binding>, condition: Integer32, truth: Boolean): Integer32 {
+    let category = mem[condition];
+    let kind = tokens[mem[condition + NODE_TOKEN]].kind;
+    if category == NODE_PREFIX && kind == b'!' {
+        return narrowNullCondition(&mem, &source, &output, codegen, &syntax, &tokens, &bindings,
+            mem[condition + NODE_FIRST], !truth);
+    };
+    if category !== NODE_BINARY { return 0; };
+    let first = nodePart(&mem, &syntax, condition, 0);
+    let second = nodePart(&mem, &syntax, condition, 1);
+    if precedence(kind) == PRECEDENCE_AND || precedence(kind) == PRECEDENCE_OR {
+        let positive = if kind == TOKEN_NAND || kind == TOKEN_NOR !truth else truth;
+        if (positive && precedence(kind) == PRECEDENCE_AND) || (!positive && precedence(kind) == PRECEDENCE_OR) {
+            narrowNullCondition(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, first, positive);
+            narrowNullCondition(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, second, positive);
+        };
+        return 0;
+    };
+    let equality = kind == TOKEN_EQUAL || kind == TOKEN_STRICT_EQUAL;
+    if !(equality || kind == TOKEN_NOT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL) { return 0; };
+    if mem[first] !== NODE_ATOM || mem[second] !== NODE_ATOM { return 0; };
+    let left = mem[first + NODE_TOKEN];
+    let right = mem[second + NODE_TOKEN];
+    hold name: *Integer32 = 0;
+    if tokens[left].kind == TOKEN_IDENTIFIER && tokens[right].kind == TOKEN_NULL { name = left; };
+    if tokens[right].kind == TOKEN_IDENTIFIER && tokens[left].kind == TOKEN_NULL { name = right; };
+    if name == 0 { return 0; };
+    let slot = findBinding(&mem, &source, codegen, &tokens, &bindings, name);
+    if slot == 0 { return 0; };
+    let original = bindings[slot];
+    if original.mutableFlag || !isNullable(original.typeCode) { return 0; };
+    if truth == equality {
+        let nullValue = emitConstant(&mem, &output, codegen, 0);
+        return bind(&source, &mem, codegen, &tokens, &bindings, name, TOKEN_NULL, nullValue, false);
+    };
+    let base = original.typeCode - NULLABLE_TYPE_BASE;
+    if base !== TOKEN_STRING && base !== TOKEN_INTEGER32 && base !== TOKEN_BYTE && base !== TOKEN_BOOLEAN { return 0; };
+    let payload = extractCell(&mem, &output, codegen, original.typeCode, original.registerId, 1);
+    let narrowed = bind(&source, &mem, codegen, &tokens, &bindings, name, base, payload, false);
+    hold direct: *Binding = bindings[narrowed];
+    direct.narrowedValue = true;
+    bindings[narrowed] = direct;
+    return narrowed;
+};
+
 // Expressions, value control, and statement lists recurse into one another.
 let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
@@ -4024,6 +4074,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     hold label: *Integer32 = yes;
                     if branch == 1 { label = no; };
                     emitLabel(&mem, &output, codegen, label);
+                    narrowNullCondition(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, condition, branch == 0);
                     if (emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows, &assignments, &evalHeap, mem[block + NODE_FIRST], EMIT_STATEMENTS, depth + 1, 0).typeCode !== TYPE_NO_FLOW) {
                         if captured {
                             let nullValue = emitConstant(&mem, &output, codegen, 0);
@@ -4332,7 +4383,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 reject(&source, tokens[token].byteOffset, ERROR_TYPE);
             };
             if bindings[binding].registerId < 0 { reject(&source, tokens[token].byteOffset, ERROR_UNINITIALIZED); };
-            if isBuffer(code) || isBorrow(code) || (!bindings[binding].mutableFlag
+            if bindings[binding].narrowedValue || isBuffer(code) || isBorrow(code) || (!bindings[binding].mutableFlag
                     && (isTextType(code) || code == TOKEN_NULL || isNullable(code) || isAggregate(code) || code == TYPE_READ_RESULT || code == TYPE_FILE_READ_RESULT
                     || isNumberResult(code) || isNullIOResult(code) || isLineResult(code) || code == TYPE_SCOPE_RESULT || code == TYPE_SCOPE_ERROR || code == TYPE_OPEN_ERROR || code == TYPE_CLOSE_ERROR || code == TYPE_CLOSE_ERRORS)) {
                 return emitted(code, bindings[binding].registerId);
@@ -5607,6 +5658,8 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             if invert { shortcut = 1 - shortcut; };
             emitLabel(&mem, &output, codegen, rhs);
             let bindingBase = (*codegen).bindingEnd;
+            narrowNullCondition(&mem, &source, &output, codegen, &syntax, &tokens, &bindings,
+                first, precedence(kind) == PRECEDENCE_AND);
             let right = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows, &assignments, &evalHeap, second, EMIT_VALUE, depth + 1, 0);
             (*codegen).bindingEnd = bindingBase;
             if right.typeCode == TYPE_NO_FLOW {
@@ -5647,6 +5700,10 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             let other = if left.typeCode == TOKEN_NULL right else left;
             if other.typeCode == TOKEN_NULL {
                 return emitted(TOKEN_BOOLEAN, emitConstant(&mem, &output, codegen, if kind == TOKEN_EQUAL 1 else 0));
+            };
+            if other.typeCode == TOKEN_STRING || other.typeCode == TOKEN_INTEGER32
+                    || other.typeCode == TOKEN_BOOLEAN || other.typeCode == TOKEN_BYTE {
+                return emitted(TOKEN_BOOLEAN, emitConstant(&mem, &output, codegen, if kind == TOKEN_EQUAL 0 else 1));
             };
             if isNullable(other.typeCode) {
                 let present = extractCell(&mem, &output, codegen, other.typeCode, other.registerId, 0);

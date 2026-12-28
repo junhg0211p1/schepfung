@@ -194,10 +194,7 @@ class BootstrapTests(unittest.TestCase):
                 };
                 if value == null { quit; };
                 if null !== value {
-                    match getType(value) {
-                        Byte then io::stdout().writeByte(value) handle quit 8,
-                        Null then,
-                    };
+                    io::stdout().writeByte(value) handle quit 8;
                 };
             """)
             self.run_checked(compiler, "-o", program, source)
@@ -862,6 +859,45 @@ class BootstrapTests(unittest.TestCase):
             for invalid in (b'inputLine() === "x";', b'1 ==== 1;', b'1 !==== 1;'):
                 with self.subTest(source=invalid):
                     result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
+    def test_core1_null_comparison_narrows_immutable_bindings_on_edges(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "null-narrowing.schepf"
+            program = directory / "null-narrowing"
+            source.write_text(r"""
+                let render = function(text: String): String { return text; };
+                let showNull = function(value: Null): String { return "null;"; };
+                let withByte = function(byte: Byte): Byte { return byte; };
+                let byte = io::stdin().readByte() handle quit 9;
+                let text: String | Null = inputLine() handle;
+                if byte !=== null { printLine(withByte(byte)) handle quit 9; };
+                if text !== null && render(text) == "ok\n" {
+                    print(render(text)) handle quit 9;
+                };
+                if null === text then print(showNull(text)) handle quit 9
+                    else print(render(text)) handle quit 9;
+                if !(text == null) { print(render(text)) handle quit 9; };
+                if text == null || render(text) == "ok\n" {
+                    print("or;") handle quit 9;
+                };
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"Aok\n"), b"65\nok\nok\nok\nor;")
+            self.assertEqual(self.run_checked(program, input=b"A\xff\n"), b"65\nnull;or;")
+            self.assertEqual(self.run_checked(program, input=b""), b"")
+
+            render = b"let render = function(value: String): String { return value; }; "
+            for invalid in (
+                b'let text: String | Null = null; if text !== null {}; render(text);',
+                b'hold text: *String | Null = "before"; if text !== null { text = null; render(text); };',
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=render + invalid, capture_output=True, timeout=30)
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
