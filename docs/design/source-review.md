@@ -1835,6 +1835,13 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현 요청](codex-turns.md#turn-baze-core1-36-compile-nullable-scalars)에 따라
+  [컴파일 시점 평가](syntax.md#컴파일-시점-평가)에 `Integer32 | Null`·`Boolean | Null`·`String | Null` 변수와
+  함수 계약을 연결했다. [타입 분기](syntax.md#gettype으로-타입-분기)는 합집합의 구성 타입 전체를
+  검사하고 선택된 분기에 실제 값을 전달한다. 널 병합은 실제 값이 `null`일 때만 대체식을 평가한다.
+  예를 들어 `Boolean | Null`을 반환하는 함수의 컴파일 시점 호출 결과가 `false`라면 해당 상수는
+  실행 시점에도 `false`를 담은 `Boolean | Null`이다. `Byte | Null`의 컴파일 시점 평가는 제외했다.
+
 - [후속 구현 요청](codex-turns.md#turn-baze-core1-35-nullable-scalar-contracts)에 따라
   [합집합에 구성값을 그대로 넣는 기존 규칙](types.md#사용자-정의-타입의-관계)을
   런타임의 `Integer32 | Null`·`Byte | Null`·`Boolean | Null` 함수 매개변수와 반환 타입,

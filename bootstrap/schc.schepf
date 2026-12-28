@@ -3370,10 +3370,26 @@ let evalRead = function(source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Toke
     return evaluated(heap[slot + EVAL_BINDING_TYPE], heap[slot + EVAL_BINDING_VALUE]);
 };
 
+// The heap entry is immutable: copying the value preserves its current variant.
+let evalScalarMember = function(heap: &GrowBuffer<Integer32>, value: EvaluatedValue): EvaluatedValue {
+    if !isNullable(value.typeCode) { return value; };
+    return evaluated(heap[value.data], heap[value.data + 1]);
+};
+
 let evalConvert = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         tokens: &GrowBuffer<Token>, heap: &GrowBuffer<Integer32>, value: EvaluatedValue,
         expected: Integer32, token: Integer32): EvaluatedValue {
     if expected == 0 || expected == value.typeCode { return value; };
+    if isNullable(expected) {
+        let base = expected - NULLABLE_TYPE_BASE;
+        if (base == TOKEN_INTEGER32 || base == TOKEN_BOOLEAN || base == TOKEN_STRING)
+                && (value.typeCode == base || value.typeCode == TOKEN_NULL) {
+            let address = evalSlot(&source, &tokens, &heap, 2, token);
+            heap[address] = value.typeCode;
+            heap[address + 1] = value.data;
+            return evaluated(expected, address);
+        };
+    };
     if hasMember(&mem, expected, value.typeCode) {
         let address = evalSlot(&source, &tokens, &heap, mem[expected + NODE_SECOND], token);
         heap[address] = value.typeCode;
@@ -3696,7 +3712,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap, first, EVAL_VALUE, depth + 1);
         if value.flow !== 0 { return value; };
         if kind == TOKEN_GET_TYPE {
-            hold actual: *Integer32 = value.typeCode;
+            hold actual: *Integer32 = evalScalarMember(&heap, value).typeCode;
             if isAggregate(actual) && mem[actual] == NODE_UNION_DECLARATION { actual = heap[value.data]; };
             return evaluated(TYPE_TYPE_VALUE, actual);
         };
@@ -3852,7 +3868,8 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             first, EVAL_VALUE, depth + 1);
         if left.flow !== 0 { return left; };
         if operator == TOKEN_COALESCE {
-            if left.typeCode !== TOKEN_NULL { return left; };
+            let member = evalScalarMember(&heap, left);
+            if member.typeCode !== TOKEN_NULL { return member; };
             return evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
                 second, EVAL_VALUE, depth + 1);
         };
@@ -3879,19 +3896,29 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         if operator == TOKEN_STRICT_EQUAL || operator == TOKEN_STRICT_NOT_EQUAL {
             strictEqualityBase(&source, left.typeCode, offset);
             strictEqualityBase(&source, right.typeCode, offset);
+            let firstMember = evalScalarMember(&heap, left);
+            let secondMember = evalScalarMember(&heap, right);
             hold equal: *Boolean = false;
-            if left.typeCode == right.typeCode {
-                equal = if left.typeCode == TOKEN_STRING sameStringLiteral(&source, &tokens, left.data, right.data)
-                    else left.data == right.data;
+            if firstMember.typeCode == secondMember.typeCode {
+                equal = if firstMember.typeCode == TOKEN_STRING sameStringLiteral(&source, &tokens, firstMember.data, secondMember.data)
+                    else firstMember.data == secondMember.data;
             };
             return evalBoolean(if operator == TOKEN_STRICT_EQUAL equal else !equal);
         };
         let equality = operator == TOKEN_EQUAL || operator == TOKEN_NOT_EQUAL;
-        if equality && left.typeCode == TOKEN_NULL && right.typeCode == TOKEN_NULL {
-            return evalBoolean(operator == TOKEN_EQUAL);
+        if equality && (left.typeCode == TOKEN_NULL || right.typeCode == TOKEN_NULL) {
+            let other = if left.typeCode == TOKEN_NULL right else left;
+            if isNullable(other.typeCode) || isScalarTypeMatchSubject(other.typeCode) {
+                let equal = evalScalarMember(&heap, other).typeCode == TOKEN_NULL;
+                return evalBoolean(if operator == TOKEN_EQUAL equal else !equal);
+            };
         };
-        if equality && left.typeCode == TOKEN_STRING && right.typeCode == TOKEN_STRING {
-            let equal = sameStringLiteral(&source, &tokens, left.data, right.data);
+        if equality && (left.typeCode == TOKEN_STRING || left.typeCode == TYPE_NULLABLE_STRING)
+                && (right.typeCode == TOKEN_STRING || right.typeCode == TYPE_NULLABLE_STRING) {
+            let firstMember = evalScalarMember(&heap, left);
+            let secondMember = evalScalarMember(&heap, right);
+            let equal = firstMember.typeCode == secondMember.typeCode && (firstMember.typeCode == TOKEN_NULL
+                || sameStringLiteral(&source, &tokens, firstMember.data, secondMember.data));
             return evalBoolean(if operator == TOKEN_EQUAL equal else !equal);
         };
         let booleanEquality = equality && left.typeCode == TOKEN_BOOLEAN && right.typeCode == TOKEN_BOOLEAN;
@@ -3985,7 +4012,8 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         if subject.flow !== 0 { return subject; };
         if mem[node + NODE_THIRD] > 0 {
             let domainSize = matchDomainSize(&source, subject.typeCode, offset);
-            let subjectLabel = MatchLabel { typeCode: subject.typeCode, data: subject.data };
+            let member = evalScalarMember(&heap, subject);
+            let subjectLabel = MatchLabel { typeCode: member.typeCode, data: member.data };
             hold candidate: *Integer32 = second;
             hold selectedValueArm: *Integer32 = 0;
             hold covered: *Integer32 = 0;
@@ -4016,6 +4044,26 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         hold bound: *EvaluatedValue = subject;
         if isScalarTypeMatchSubject(subject.typeCode) {
             selected = scalarTypeMatchArm(&mem, &source, &tokens, second, subject.typeCode, offset);
+        } else if isNullable(subject.typeCode) {
+            let member = evalScalarMember(&heap, subject);
+            let base = subject.typeCode - NULLABLE_TYPE_BASE;
+            hold seenBase: *Boolean = false;
+            hold seenNull: *Boolean = false;
+            hold arm: *Integer32 = second;
+            while arm > 0 && tokens[mem[arm + NODE_TOKEN]].kind !== TOKEN_OTHERWISE {
+                let name = tokens[mem[arm + NODE_TOKEN]];
+                let code = builtinTypeName(name.kind);
+                if code == base && !seenBase { seenBase = true; }
+                else if code == TOKEN_NULL && !seenNull { seenNull = true; }
+                else { reject(&source, name.byteOffset, ERROR_TYPE); };
+                if code == member.typeCode { selected = arm; bound = member; };
+                arm = mem[arm + NODE_NEXT];
+            };
+            if arm == 0 && !(seenBase && seenNull) { reject(&source, offset, ERROR_INCOMPLETE_MATCH); };
+            if arm > 0 && seenBase && seenNull {
+                warnShadowedMatchArm(&source, tokens[mem[arm + NODE_TOKEN]].byteOffset);
+            };
+            if selected == 0 { selected = arm; };
         } else {
             if !isAggregate(subject.typeCode) || mem[subject.typeCode] !== NODE_UNION_DECLARATION {
                 reject(&source, offset, ERROR_TYPE);
@@ -4319,8 +4367,12 @@ let evaluateCompile = function(mem: &Buffer, source: &GrowBuffer<Integer32>, cod
     return converted;
 };
 
-let emitEvaluated = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
-        heap: &GrowBuffer<Integer32>, value: EvaluatedValue): EmittedValue {
+let emitEvaluated = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
+        codegen: &*CodegenState, heap: &GrowBuffer<Integer32>, value: EvaluatedValue, offset: Integer32): EmittedValue {
+    if isNullable(value.typeCode) {
+        let member = emitEvaluated(&source, &mem, &output, codegen, &heap, evalScalarMember(&heap, value), offset);
+        return emitNullableScalar(&source, &mem, &output, codegen, member, value.typeCode, offset);
+    };
     if isTextType(value.typeCode) {
         let id = startInstruction(&mem, &output, codegen);
         appendBytes(&output, b"getelementptr i32, ptr @.bytes.");
@@ -4907,7 +4959,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         if category == TOKEN_COMPILE {
             let value = evaluateCompile(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &evalHeap,
                 node, expected, true);
-            return emitEvaluated(&mem, &output, codegen, &evalHeap, value);
+            return emitEvaluated(&source, &mem, &output, codegen, &evalHeap, value, tokens[token].byteOffset);
         };
         if category == TOKEN_GET_TYPE || category == NODE_TYPE_TEST {
             let value = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings,
@@ -4967,7 +5019,8 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 };
                 let value = flows[nodeIndex(initializer)];
                 if value.constantType == 0 { rejectUnknownName(&source, tokens[token]); };
-                return emitEvaluated(&mem, &output, codegen, &evalHeap, evaluated(value.constantType, value.constantData));
+                return emitEvaluated(&source, &mem, &output, codegen, &evalHeap,
+                    evaluated(value.constantType, value.constantData), tokens[token].byteOffset);
             };
             let code = bindings[binding].typeCode;
             if isOwnedFile(code) || isOptionalFile(code) || isOpenResult(code) {

@@ -690,6 +690,80 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(diagnostic, result.stderr)
 
+    def test_core1_compile_nullable_scalar_contracts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "compile-nullable.schepf"
+            program = directory / "compile-nullable"
+            source.write_text("""
+                let number = compile function(x: Integer32 | Null): Integer32 | Null {
+                    hold copy: *Integer32 | Null;
+                    copy = x;
+                    return copy;
+                };
+                let text = function(x: String | Null): String | Null { return x; };
+                let numberOr = compile function(x: Integer32 | Null): Integer32 {
+                    return x ?? (1 / 0);
+                };
+                let describe = compile function(x: Boolean | Null): Integer32 {
+                    return match getType(x) {
+                        Boolean then if x then 1 else 2,
+                        Null then 3,
+                    };
+                };
+                let absent: Integer32 | Null = compile number(null);
+                let zero = compile number(0);
+                let first = compile numberOr(zero);
+                let second = compile (absent ?? 7);
+                let empty = compile text("");
+                let absentText = compile text(null);
+                let textChecks = compile (empty === "" && absentText !== empty && absentText == null);
+                let typeChecks = compile (getType(zero) == Integer32 && getType(absent) == Null);
+                let valueCase = compile scope {
+                    let flag: Boolean | Null = false;
+                    yield match flag { true then 1, false then 2, null then 3, };
+                };
+                let snapshotCase = compile scope {
+                    hold current: *Integer32 | Null = 4;
+                    let snapshot = current;
+                    current = null;
+                    yield match getType(let result = snapshot) {
+                        Null then 10,
+                        otherwise result ?? 11,
+                    };
+                };
+                printLine(first) handle quit 9;
+                printLine(second) handle quit 9;
+                printLine(zero) handle quit 9;
+                printLine(absent) handle quit 9;
+                printLine(empty) handle quit 9;
+                printLine(absentText) handle quit 9;
+                printLine(textChecks) handle quit 9;
+                printLine(typeChecks) handle quit 9;
+                printLine(compile describe(false)) handle quit 9;
+                printLine(compile describe(null)) handle quit 9;
+                printLine(valueCase) handle quit 9;
+                printLine(snapshotCase) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program), b"0\n7\n0\nnull\n\nnull\ntrue\ntrue\n2\n3\n2\n4\n")
+
+            for invalid, diagnostic in (
+                (b"let x: Boolean | Null = compile 1;", b"type mismatch"),
+                (b"let f = compile function(x: Integer32 | Null): Integer32 { return x; }; "
+                 b"let y = compile f(0);", b"type mismatch"),
+                (b"let x: Boolean | Null = compile true; "
+                 b"let y = compile match getType(x) { Boolean then 1, };", b"missing match branch"),
+                (b"let x: Boolean | Null = compile null; "
+                 b"let y = compile match getType(x) { Boolean then 1, Boolean then 2, Null then 3, };", b"type mismatch"),
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(diagnostic, result.stderr)
+
     def test_core1_match_narrows_nullable_string(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
