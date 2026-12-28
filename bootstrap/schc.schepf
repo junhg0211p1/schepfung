@@ -1124,7 +1124,13 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             return addNode(&source, &mem, parser, &syntax, &tokens, TOKEN_COMPILE, token, operand, 0, 0);
         };
         hold left: *Integer32 = 0;
-        if kind == b'!' || kind == b'-' || kind == b'&' || kind == b'*' {
+        if kind == TOKEN_GET_TYPE {
+            advance(parser);
+            expect(&source, parser, &tokens, b'(');
+            let subject = parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_EXPRESSION, PRECEDENCE_ASSIGNMENT, depth + 1);
+            expect(&source, parser, &tokens, b')');
+            left = addNode(&source, &mem, parser, &syntax, &tokens, TOKEN_GET_TYPE, token, subject, 0, 0);
+        } else if kind == b'!' || kind == b'-' || kind == b'&' || kind == b'*' {
             advance(parser);
             left = addNode(&source, &mem, parser, &syntax, &tokens, NODE_PREFIX, token, parseNode(&source, &mem, parser, &syntax, &tokens, PARSE_EXPRESSION, PRECEDENCE_PREFIX, depth + 1), 0, 0);
         } else if kind == TOKEN_IF || kind == TOKEN_MATCH || kind == TOKEN_SCOPE || kind == TOKEN_WHILE
@@ -3385,14 +3391,70 @@ let evalBytesPosition = function(source: &GrowBuffer<Integer32>, tokens: &GrowBu
 
 // Interpret the same parsed nodes used by the runtime emitter. Non-local exits
 // travel with the value until the matching function, loop, or value scope.
-let valueTypeTest = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
-        codegen: &*CodegenState, tokens: &GrowBuffer<Token>, operand: Integer32, expected: Integer32,
-        negated: Boolean): Boolean {
-    hold target: *Integer32 = expected;
-    if expected >= NAMED_TYPE_BASE && !isNullable(expected) {
-        target = requireRecord(&mem, &source, codegen, &tokens, expected - NAMED_TYPE_BASE, (*codegen).visibleDeclaration);
+let resolveTypeTestTarget = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
+        codegen: &*CodegenState, tokens: &GrowBuffer<Token>, expected: Integer32): Integer32 {
+    if expected < NAMED_TYPE_BASE || isNullable(expected) { return expected; };
+    let name = expected - NAMED_TYPE_BASE;
+    let limit = (*codegen).visibleDeclaration;
+    let contract = findInterface(&mem, &source, codegen, &tokens, name, limit);
+    if contract > 0 { return contract; };
+    return requireRecord(&mem, &source, codegen, &tokens, name, limit);
+};
+
+let actualTypeMatches = function(mem: &Buffer, syntax: &Buffer<SyntaxNode>,
+        actual: Integer32, target: Integer32): Boolean {
+    if actual == target { return true; };
+    if isNullable(target) { return actual == TOKEN_NULL || actual == target - NULLABLE_TYPE_BASE; };
+    if hasMember(&mem, target, actual) { return true; };
+    return isAggregate(actual) && mem[actual] == TOKEN_CLASS && classInterface(&syntax, actual) == target;
+};
+
+let emitActualTypeTest = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
+        syntax: &Buffer<SyntaxNode>, value: EmittedValue, target: Integer32, negated: Boolean): EmittedValue {
+    let actual = value.typeCode;
+    if isNullable(actual) {
+        let baseMatches = actualTypeMatches(&mem, &syntax, actual - NULLABLE_TYPE_BASE, target);
+        let nullMatches = actualTypeMatches(&mem, &syntax, TOKEN_NULL, target);
+        if baseMatches == nullMatches {
+            return emitted(TOKEN_BOOLEAN, emitConstant(&mem, &output, codegen, if baseMatches == !negated 1 else 0));
+        };
+        let present = extractCell(&mem, &output, codegen, actual, value.registerId, 0);
+        return emitEqualityBoolean(&mem, &output, codegen, present, nullMatches !== negated);
     };
-    return if negated operand !== target else operand == target;
+    if isAggregate(actual) && mem[actual] == NODE_UNION_DECLARATION {
+        let tag = extractCell(&mem, &output, codegen, actual, value.registerId, 0);
+        hold member: *Integer32 = mem[actual + NODE_FIRST];
+        hold matches: *Integer32 = 0;
+        while member > 0 {
+            let variant = mem[member + NODE_FIRST];
+            if actualTypeMatches(&mem, &syntax, variant, target) {
+                let equal = startInstruction(&mem, &output, codegen);
+                appendBytes(&output, b"icmp eq i32 ");
+                emitRegister(&output, tag);
+                appendBytes(&output, b", ");
+                emitNumber(&output, variant);
+                emitByte(&output, b'\n');
+                if matches == 0 {
+                    matches = equal;
+                } else {
+                    let either = startInstruction(&mem, &output, codegen);
+                    appendBytes(&output, b"or i1 ");
+                    emitRegister(&output, matches);
+                    appendBytes(&output, b", ");
+                    emitRegister(&output, equal);
+                    emitByte(&output, b'\n');
+                    matches = either;
+                };
+            };
+            member = mem[member + NODE_NEXT];
+        };
+        if matches == 0 {
+            return emitted(TOKEN_BOOLEAN, emitConstant(&mem, &output, codegen, if negated 1 else 0));
+        };
+        return emitEqualityBoolean(&mem, &output, codegen, matches, negated);
+    };
+    let matches = actualTypeMatches(&mem, &syntax, actual, target);
+    return emitted(TOKEN_BOOLEAN, emitConstant(&mem, &output, codegen, if matches == !negated 1 else 0));
 };
 
 let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &*CodegenState,
@@ -3425,9 +3487,18 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         return evaluated(0, 0);
     };
     if kind == NODE_TYPE_TEST {
-        let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap, first, EVAL_VALUE, depth + 1);
+        let runtimeType = mem[first] == TOKEN_GET_TYPE;
+        let subject = if runtimeType mem[first + NODE_FIRST] else first;
+        let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap, subject, EVAL_VALUE, depth + 1);
         if value.flow !== 0 { return value; };
-        return evalBoolean(valueTypeTest(&mem, &source, codegen, &tokens, value.typeCode, second, tokens[token].kind == TOKEN_NOT_IS));
+        let target = resolveTypeTestTarget(&mem, &source, codegen, &tokens, second);
+        hold matches: *Boolean = value.typeCode == target;
+        if runtimeType {
+            hold actual: *Integer32 = value.typeCode;
+            if isAggregate(actual) && mem[actual] == NODE_UNION_DECLARATION { actual = heap[value.data]; };
+            matches = actualTypeMatches(&mem, &syntax, actual, target);
+        };
+        return evalBoolean(if tokens[token].kind == TOKEN_NOT_IS !matches else matches);
     };
     if kind == NODE_ATOM {
         let atom = tokens[token].kind;
@@ -4443,11 +4514,23 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             return emitEvaluated(&mem, &output, codegen, &evalHeap, value);
         };
         if category == NODE_TYPE_TEST {
+            let runtimeType = mem[first] == TOKEN_GET_TYPE;
+            let subject = if runtimeType mem[first + NODE_FIRST] else first;
             let value = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings,
-                &flows, &assignments, &evalHeap, first, EMIT_VALUE, depth + 1, 0);
+                &flows, &assignments, &evalHeap, subject, EMIT_VALUE, depth + 1, 0);
             if value.typeCode == TYPE_NO_FLOW { return value; };
-            let matches = valueTypeTest(&mem, &source, codegen, &tokens, value.typeCode, second, kind == TOKEN_NOT_IS);
-            return emitted(TOKEN_BOOLEAN, emitConstant(&mem, &output, codegen, if matches 1 else 0));
+            let target = resolveTypeTestTarget(&mem, &source, codegen, &tokens, second);
+            let negated = kind == TOKEN_NOT_IS;
+            if runtimeType {
+                let actual = value.typeCode;
+                if isLineResult(actual) || isNullIOResult(actual) || isNumberResult(actual) || hasScopeError(actual)
+                        || actual == TYPE_READ_RESULT || actual == TYPE_FILE_READ_RESULT || actual == TYPE_WRITE_RESULT {
+                    reject(&source, tokens[token].byteOffset, ERROR_TYPE);
+                };
+                return emitActualTypeTest(&mem, &output, codegen, &syntax, value, target, negated);
+            };
+            let matches = value.typeCode == target;
+            return emitted(TOKEN_BOOLEAN, emitConstant(&mem, &output, codegen, if matches == !negated 1 else 0));
         };
         if (category == NODE_ATOM) {
             if (kind == TOKEN_BYTE_LITERAL) { return emitted(TOKEN_INTEGER32, emitConstant(&mem, &output, codegen, literalByte(&source, tokens[token].byteOffset + 2))); };

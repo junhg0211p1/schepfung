@@ -22429,3 +22429,16 @@ Core 1 진행률을 알렸다.
 푸시했다. Core 1 진행률과 남은 범위를 알렸다.
 
 </details>
+
+<a id="turn-core-1_22-actual-type-test"></a>
+
+<details>
+<summary>192. getType 구성 타입과 인터페이스 검사</summary>
+
+**사용자 발화** · 좋아! 계속 이어서 구현 커밋 푸시까지 해죠
+
+**최종 응답 요지** · `getType`을 `is`·`!is`에 연결해 실제 구성 타입과
+클래스의 인터페이스를 검사하도록 구현했다. 검증 후 `core-1_22`로
+커밋해 푸시했으며 Core 1 진행률을 알렸다.
+
+</details>

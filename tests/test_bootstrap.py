@@ -1028,6 +1028,49 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_get_type_checks_current_variant_and_interface(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "actual-type.schepf"
+            program = directory / "actual-type"
+            source.write_text("""
+                let Readable = interface { let read: Method<Self> = method(): Integer32; };
+                let Counter = class @ Readable {
+                    public let read = method(): Integer32 { return 7; };
+                };
+                let Left = record { value: Integer32; };
+                let Right = record { value: Integer32; };
+                let Choice = Left | Right;
+                let pick = function(first: Boolean): Choice {
+                    if first { return Left { value: 1 }; };
+                    return Right { value: 2 };
+                };
+                let counter = Counter();
+                let line: String | Null = inputLine() handle;
+                let selected = pick(line !== null);
+                printLine(counter !is Readable && getType(counter) is Readable) handle quit 9;
+                printLine(getType(counter) is Counter) handle quit 9;
+                printLine(getType(line) is String) handle quit 9;
+                printLine(getType(line) is Null) handle quit 9;
+                printLine(getType(line) is (String | Null)) handle quit 9;
+                printLine(selected !is Left && getType(selected) is Left) handle quit 9;
+                printLine(getType(selected) !is Right) handle quit 9;
+                printLine(getType(selected) is Choice) handle quit 9;
+                printLine(compile (getType(42) is Integer32)) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"line\n"),
+                             b"true\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\n")
+            self.assertEqual(self.run_checked(program, input=b"\xff\n"),
+                             b"true\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\n")
+            for invalid in (b'let tag = getType(42);', b'getType(inputLine()) is String;'):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
