@@ -106,6 +106,8 @@ let TYPE_LINE_UTF8_RESULT = compile 358;
 let TYPE_NULLABLE_LINE_READ_RESULT = compile 359;
 let TYPE_NULLABLE_LINE_UTF8_RESULT = compile 360;
 let TYPE_NULLABLE_LINE_RESULT = compile 361;
+let TOKEN_STRICT_EQUAL = compile 362;
+let TOKEN_STRICT_NOT_EQUAL = compile 363;
 
 let STANDARD_INPUT = compile 0;
 let STANDARD_OUTPUT = compile 1;
@@ -728,10 +730,19 @@ let tokenize = function(source: &GrowBuffer<Integer32>,
             kind = classifyName(&source, start, offset - start);
         } else if byte >= 0 {
             kind = 0;
-            if byte == b'!' {
-                kind = negatedOperator(next, byteAt(&source, offset + 2));
+            let third = byteAt(&source, offset + 2);
+            if byte == b'=' && next == b'=' && third == b'=' {
+                kind = TOKEN_STRICT_EQUAL;
+                offset = offset + 3;
+            } else if byte == b'!' && next == b'=' && third == b'=' && byteAt(&source, offset + 3) == b'=' {
+                kind = TOKEN_STRICT_NOT_EQUAL;
+                offset = offset + 4;
+            } else if byte == b'!' {
+                kind = negatedOperator(next, third);
             };
-            if kind > 0 {
+            if kind == TOKEN_STRICT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL {
+                // These operators already consumed their full spelling.
+            } else if kind > 0 {
                 offset = offset + 2;
                 if kind !== TOKEN_NOT_LESS && kind !== TOKEN_NOT_GREATER { offset = offset + 1; };
             } else {
@@ -1035,7 +1046,7 @@ let precedence = function(kind: Integer32): Integer32 {
     if kind == TOKEN_OR || kind == TOKEN_NOR { return PRECEDENCE_OR; };
     if kind == TOKEN_AND || kind == TOKEN_NAND { return PRECEDENCE_AND; };
     if (kind == b'<') || (kind == b'>') || (kind == TOKEN_LESS_EQUAL) || (kind == TOKEN_GREATER_EQUAL)
-        || kind == TOKEN_EQUAL || kind == TOKEN_NOT_EQUAL
+        || kind == TOKEN_EQUAL || kind == TOKEN_NOT_EQUAL || kind == TOKEN_STRICT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL
         || (TOKEN_NOT_LESS <= kind && kind <= TOKEN_NOT_GREATER_EQUAL) { return PRECEDENCE_COMPARISON; };
     if (kind == b'+') || (kind == b'-') { return PRECEDENCE_ADDITIVE; };
     if (kind == b'*') || (kind == b'/') || (kind == b'%') { return PRECEDENCE_MULTIPLICATIVE; };
@@ -1908,6 +1919,14 @@ let isBuffer = function(code: Integer32): Boolean {
 
 let isNullable = function(code: Integer32): Boolean {
     return NULLABLE_TYPE_BASE < code;
+};
+
+let strictEqualityBase = function(source: &GrowBuffer<Integer32>, typeCode: Integer32, offset: Integer32): Integer32 {
+    let base = if isNullable(typeCode) typeCode - NULLABLE_TYPE_BASE else typeCode;
+    if base == TOKEN_INTEGER32 || base == TOKEN_BYTE || base == TOKEN_BOOLEAN
+            || base == TOKEN_STRING || base == TOKEN_NULL { return base; };
+    reject(&source, offset, ERROR_TYPE);
+    return 0;
 };
 
 let isReadResultMember = function(code: Integer32): Boolean {
@@ -2850,6 +2869,101 @@ let emitStringPointer = function(mem: &Buffer, output: &GrowBuffer<Integer32>, c
     return text;
 };
 
+let emitStringEqual = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
+        left: EmittedValue, right: EmittedValue): Integer32 {
+    let firstText = emitStringPointer(&mem, &output, codegen, left);
+    let secondText = emitStringPointer(&mem, &output, codegen, right);
+    let equal = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"call i1 @sch.string.equal(ptr ");
+    emitRegister(&output, firstText);
+    appendBytes(&output, b", ptr ");
+    emitRegister(&output, secondText);
+    appendBytes(&output, b")\n");
+    return equal;
+};
+
+let emitEqualityBoolean = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
+        equal: Integer32, inverted: Boolean): EmittedValue {
+    hold comparison: *Integer32 = equal;
+    if inverted {
+        comparison = startInstruction(&mem, &output, codegen);
+        appendBytes(&output, b"xor i1 ");
+        emitRegister(&output, equal);
+        appendBytes(&output, b", true\n");
+    };
+    let widened = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"zext i1 ");
+    emitRegister(&output, comparison);
+    appendBytes(&output, b" to i32\n");
+    return emitted(TOKEN_BOOLEAN, widened);
+};
+
+let emitPresence = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
+        value: EmittedValue): Integer32 {
+    if isNullable(value.typeCode) {
+        return extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 0);
+    };
+    let present = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, if value.typeCode == TOKEN_NULL b"freeze i1 false\n" else b"freeze i1 true\n");
+    return present;
+};
+
+let emitStrictEqual = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
+        codegen: &*CodegenState, left: EmittedValue, right: EmittedValue, offset: Integer32): Integer32 {
+    let leftBase = strictEqualityBase(&source, left.typeCode, offset);
+    let rightBase = strictEqualityBase(&source, right.typeCode, offset);
+    if leftBase == TOKEN_STRING && rightBase == TOKEN_STRING {
+        return emitStringEqual(&mem, &output, codegen, left, right);
+    };
+    if !isNullable(left.typeCode) && !isNullable(right.typeCode) && leftBase !== rightBase {
+        let different = startInstruction(&mem, &output, codegen);
+        appendBytes(&output, b"freeze i1 false\n");
+        return different;
+    };
+    let leftPresent = emitPresence(&mem, &output, codegen, left);
+    let rightPresent = emitPresence(&mem, &output, codegen, right);
+    let anyPresent = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"or i1 ");
+    emitRegister(&output, leftPresent);
+    appendBytes(&output, b", ");
+    emitRegister(&output, rightPresent);
+    appendBytes(&output, b"\n");
+    let bothNull = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"xor i1 ");
+    emitRegister(&output, anyPresent);
+    appendBytes(&output, b", true\n");
+    if leftBase !== rightBase || leftBase == TOKEN_NULL { return bothNull; };
+    hold first: *Integer32 = left.registerId;
+    hold second: *Integer32 = right.registerId;
+    if isNullable(left.typeCode) { first = extractCell(&mem, &output, codegen, left.typeCode, first, 1); };
+    if isNullable(right.typeCode) { second = extractCell(&mem, &output, codegen, right.typeCode, second, 1); };
+    let payloadEqual = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"icmp eq i32 ");
+    emitRegister(&output, first);
+    appendBytes(&output, b", ");
+    emitRegister(&output, second);
+    appendBytes(&output, b"\n");
+    let samePresence = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"icmp eq i1 ");
+    emitRegister(&output, leftPresent);
+    appendBytes(&output, b", ");
+    emitRegister(&output, rightPresent);
+    appendBytes(&output, b"\n");
+    let bothEqual = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"and i1 ");
+    emitRegister(&output, samePresence);
+    appendBytes(&output, b", ");
+    emitRegister(&output, payloadEqual);
+    appendBytes(&output, b"\n");
+    let equal = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"select i1 ");
+    emitRegister(&output, bothNull);
+    appendBytes(&output, b", i1 true, i1 ");
+    emitRegister(&output, bothEqual);
+    appendBytes(&output, b"\n");
+    return equal;
+};
+
 let emitStringResult = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
         codegen: &*CodegenState, value: EmittedValue, expected: Integer32, offset: Integer32): EmittedValue {
     if expected == TYPE_NULLABLE_STRING {
@@ -3405,6 +3519,16 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         let right = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
             second, EVAL_VALUE, depth + 1);
         if right.flow !== 0 { return right; };
+        if operator == TOKEN_STRICT_EQUAL || operator == TOKEN_STRICT_NOT_EQUAL {
+            strictEqualityBase(&source, left.typeCode, offset);
+            strictEqualityBase(&source, right.typeCode, offset);
+            hold equal: *Boolean = false;
+            if left.typeCode == right.typeCode {
+                equal = if left.typeCode == TOKEN_STRING sameStringLiteral(&source, &tokens, left.data, right.data)
+                    else left.data == right.data;
+            };
+            return evalBoolean(if operator == TOKEN_STRICT_EQUAL equal else !equal);
+        };
         let equality = operator == TOKEN_EQUAL || operator == TOKEN_NOT_EQUAL;
         if equality && left.typeCode == TOKEN_NULL && right.typeCode == TOKEN_NULL {
             return evalBoolean(operator == TOKEN_EQUAL);
@@ -5514,6 +5638,10 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         };
         let right = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows, &assignments, &evalHeap, second, EMIT_VALUE, depth + 1, 0);
         if right.typeCode == TYPE_NO_FLOW { return right; };
+        if kind == TOKEN_STRICT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL {
+            let equal = emitStrictEqual(&source, &mem, &output, codegen, left, right, tokens[token].byteOffset);
+            return emitEqualityBoolean(&mem, &output, codegen, equal, kind == TOKEN_STRICT_NOT_EQUAL);
+        };
         let equality = kind == TOKEN_EQUAL || kind == TOKEN_NOT_EQUAL;
         if equality && (left.typeCode == TOKEN_NULL || right.typeCode == TOKEN_NULL) {
             let other = if left.typeCode == TOKEN_NULL right else left;
@@ -5542,26 +5670,8 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         let leftString = left.typeCode == TOKEN_STRING || left.typeCode == TYPE_NULLABLE_STRING;
         let rightString = right.typeCode == TOKEN_STRING || right.typeCode == TYPE_NULLABLE_STRING;
         if equality && leftString && rightString {
-            let firstText = emitStringPointer(&mem, &output, codegen, left);
-            let secondText = emitStringPointer(&mem, &output, codegen, right);
-            let equal = startInstruction(&mem, &output, codegen);
-            appendBytes(&output, b"call i1 @sch.string.equal(ptr ");
-            emitRegister(&output, firstText);
-            appendBytes(&output, b", ptr ");
-            emitRegister(&output, secondText);
-            appendBytes(&output, b")\n");
-            hold comparison: *Integer32 = equal;
-            if kind == TOKEN_NOT_EQUAL {
-                comparison = startInstruction(&mem, &output, codegen);
-                appendBytes(&output, b"xor i1 ");
-                emitRegister(&output, equal);
-                appendBytes(&output, b", true\n");
-            };
-            let widened = startInstruction(&mem, &output, codegen);
-            appendBytes(&output, b"zext i1 ");
-            emitRegister(&output, comparison);
-            appendBytes(&output, b" to i32\n");
-            return emitted(TOKEN_BOOLEAN, widened);
+            let equal = emitStringEqual(&mem, &output, codegen, left, right);
+            return emitEqualityBoolean(&mem, &output, codegen, equal, kind == TOKEN_NOT_EQUAL);
         };
         let operandType = if equality && left.typeCode == TOKEN_BOOLEAN TOKEN_BOOLEAN else TOKEN_INTEGER32;
         requireType(&source, left, operandType, tokens[mem[first + NODE_TOKEN]].byteOffset);
