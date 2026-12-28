@@ -929,6 +929,54 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(diagnostic, result.stderr)
 
+    def test_core1_type_match_excludes_unreachable_nullable_constant_arms(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "nullable-constant-type-match.schepf"
+            program = directory / "nullable-constant-type-match"
+            source.write_text("""
+                let zero: Byte | Null = compile 0;
+                let text = compile function(value: String | Null): String | Null { return value; };
+                let describe = function(): Integer32 {
+                    let flag: Boolean | Null = compile false;
+                    hold assigned: *Integer32;
+                    match getType(flag) { Null then, Boolean { assigned = if flag then 9 else 2; }, };
+                    let byte: Byte = match getType(zero) { Byte then zero, Null then "unreachable", };
+                    let size: Integer32 = match getType(let snapshot = compile text("한")) {
+                        Null then "unreachable", String then snapshot.length, otherwise false,
+                    };
+                    let missing: Boolean | Null = compile null;
+                    let isNull: Boolean = match getType(missing) { Boolean then "unreachable", Null then missing == null, };
+                    printLine(byte) handle quit 9;
+                    printLine(isNull) handle quit 9;
+                    return assigned + size;
+                };
+                printLine(describe()) handle quit 9;
+                let missing: Integer32 | Null = compile null;
+                let fallback: Integer32 = match getType(missing) { Integer32 then false, otherwise missing ?? 42, };
+                printLine(fallback) handle quit 9;
+                hold mutable: *Byte | Null = compile 0;
+                mutable = null;
+                printLine(match getType(mutable) { Byte then 1, Null then 2, }) handle quit 9;
+            """)
+            built = subprocess.run([compiler, "-o", program, source], capture_output=True, timeout=30)
+            self.assertEqual((built.returncode, built.stdout), (0, b""), built.stderr)
+            self.assertEqual(built.stderr.count(b"warning: unreachable match branch"), 1)
+            self.assertEqual(self.run_checked(program), b"0\ntrue\n3\n42\n2\n")
+
+            for arms, diagnostic in (
+                (b"Boolean then,", b"missing match branch"),
+                (b"Boolean then, Null then, Null then,", b"type mismatch"),
+                (b"Boolean then, Null then, Byte then,", b"type mismatch"),
+            ):
+                with self.subTest(arms=arms):
+                    invalid = b"let flag: Boolean | Null = compile false; match getType(flag) { " + arms + b" };"
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(diagnostic, result.stderr)
+
     def test_core1_integer_match_snapshots_subject_and_skips_shadowed_arms(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

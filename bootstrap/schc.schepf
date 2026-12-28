@@ -1963,6 +1963,29 @@ let scalarTypeMatchArm = function(mem: &Buffer, source: &GrowBuffer<Integer32>, 
     return first;
 };
 
+let nullableTypeMatchArm = function(mem: &Buffer, source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
+        first: Integer32, subjectType: Integer32, memberType: Integer32, offset: Integer32): Integer32 {
+    let base = subjectType - NULLABLE_TYPE_BASE;
+    hold selected: *Integer32 = 0;
+    hold seenBase: *Boolean = false;
+    hold seenNull: *Boolean = false;
+    hold arm: *Integer32 = first;
+    while arm > 0 && tokens[mem[arm + NODE_TOKEN]].kind !== TOKEN_OTHERWISE {
+        let name = tokens[mem[arm + NODE_TOKEN]];
+        let code = builtinTypeName(name.kind);
+        if code == base && !seenBase { seenBase = true; }
+        else if code == TOKEN_NULL && !seenNull { seenNull = true; }
+        else { reject(&source, name.byteOffset, ERROR_TYPE); };
+        if code == memberType { selected = arm; };
+        arm = mem[arm + NODE_NEXT];
+    };
+    if arm == 0 && !(seenBase && seenNull) { reject(&source, offset, ERROR_INCOMPLETE_MATCH); };
+    if arm > 0 && seenBase && seenNull {
+        warnShadowedMatchArm(&source, tokens[mem[arm + NODE_TOKEN]].byteOffset);
+    };
+    return if selected == 0 arm else selected;
+};
+
 let shadowedScalarArm = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         tokens: &GrowBuffer<Token>, first: Integer32, arm: Integer32, value: MatchLabel, typeCode: Integer32): Boolean {
     hold previous: *Integer32 = first;
@@ -4065,24 +4088,8 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             selected = scalarTypeMatchArm(&mem, &source, &tokens, second, subject.typeCode, offset);
         } else if isNullable(subject.typeCode) {
             let member = evalScalarMember(&heap, subject);
-            let base = subject.typeCode - NULLABLE_TYPE_BASE;
-            hold seenBase: *Boolean = false;
-            hold seenNull: *Boolean = false;
-            hold arm: *Integer32 = second;
-            while arm > 0 && tokens[mem[arm + NODE_TOKEN]].kind !== TOKEN_OTHERWISE {
-                let name = tokens[mem[arm + NODE_TOKEN]];
-                let code = builtinTypeName(name.kind);
-                if code == base && !seenBase { seenBase = true; }
-                else if code == TOKEN_NULL && !seenNull { seenNull = true; }
-                else { reject(&source, name.byteOffset, ERROR_TYPE); };
-                if code == member.typeCode { selected = arm; bound = member; };
-                arm = mem[arm + NODE_NEXT];
-            };
-            if arm == 0 && !(seenBase && seenNull) { reject(&source, offset, ERROR_INCOMPLETE_MATCH); };
-            if arm > 0 && seenBase && seenNull {
-                warnShadowedMatchArm(&source, tokens[mem[arm + NODE_TOKEN]].byteOffset);
-            };
-            if selected == 0 { selected = arm; };
+            selected = nullableTypeMatchArm(&mem, &source, &tokens, second, subject.typeCode, member.typeCode, offset);
+            if tokens[mem[selected + NODE_TOKEN]].kind !== TOKEN_OTHERWISE { bound = member; };
         } else {
             if !isAggregate(subject.typeCode) || mem[subject.typeCode] !== NODE_UNION_DECLARATION {
                 reject(&source, offset, ERROR_TYPE);
@@ -4658,6 +4665,11 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             let enclosingIf = (*codegen).ifScope;
             hold fallthrough: *Boolean = false;
             hold survivingIfBranch: *Integer32 = -1;
+            hold knownMemberType: *Integer32 = 0;
+            if controlKind == TOKEN_MATCH && mem[control + NODE_THIRD] == 0 && isNullable(subject.typeCode) {
+                let known = knownOperand(&mem, &source, codegen, &tokens, &bindings, &flows, mem[control + NODE_FIRST]);
+                if known.typeCode == subject.typeCode { knownMemberType = evalScalarMember(&evalHeap, known).typeCode; };
+            };
             if controlKind == TOKEN_SCOPE {
                 (*codegen).yieldScope = control;
                 let body = mem[control + NODE_FIRST];
@@ -4784,13 +4796,25 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     };
                     if !constantSubject { appendBytes(&output, b"  unreachable\n"); };
                 };
-            } else if controlKind == TOKEN_MATCH && isScalarTypeMatchSubject(subject.typeCode) {
-                let arm = scalarTypeMatchArm(&mem, &source, &tokens, mem[control + NODE_SECOND],
-                    subject.typeCode, tokens[token].byteOffset);
+            } else if controlKind == TOKEN_MATCH && (isScalarTypeMatchSubject(subject.typeCode) || knownMemberType > 0) {
+                let arms = mem[control + NODE_SECOND];
+                let offset = tokens[token].byteOffset;
+                hold arm: *Integer32 = 0;
+                hold bound: *EmittedValue = subject;
+                if knownMemberType == 0 {
+                    arm = scalarTypeMatchArm(&mem, &source, &tokens, arms, subject.typeCode, offset);
+                } else {
+                    arm = nullableTypeMatchArm(&mem, &source, &tokens, arms, subject.typeCode, knownMemberType, offset);
+                    if tokens[mem[arm + NODE_TOKEN]].kind !== TOKEN_OTHERWISE {
+                        let payload = if knownMemberType == TOKEN_NULL then emitConstant(&mem, &output, codegen, 0)
+                            else extractCell(&mem, &output, codegen, subject.typeCode, subject.registerId, 1);
+                        bound = emitted(knownMemberType, payload);
+                    };
+                };
                 (*codegen).yieldScope = control;
                 (*codegen).ifScope = control;
                 let slot = bind(&source, &mem, codegen, &tokens, &bindings, mem[arm + NODE_FIRST],
-                    subject.typeCode, subject.registerId, false);
+                    bound.typeCode, bound.registerId, false);
                 hold snapshot: *Binding = bindings[slot];
                 snapshot.narrowedValue = true;
                 bindings[slot] = snapshot;

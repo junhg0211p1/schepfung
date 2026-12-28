@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현 위임](codex-turns.md#turn-opencode-core1-39-reachable-nullable-type-match)에 따라
+  널 가능 스칼라 상수의 [타입 분기](syntax.md#gettype으로-타입-분기)에도 도달 가능성 분석을 적용했다.
+  `let value: Byte | Null = compile 0;`을 타입 분기하면 `Byte` 분기만 결과 타입과 초기화에
+  반영하고, 그 분기에서 `value`는 `Byte`다. 누락 및 중복 검사와 `otherwise`의 기존 바인딩은 유지한다.
+
 - [후속 구현 위임](codex-turns.md#turn-opencode-core1-38-reachable-nullable-match)에 따라
   [상수 분기의 도달 가능성 분석](syntax.md#이름-있는-값-스코프)을 널 가능 스칼라의 값 `match`로
   확장했다. `let value: Byte | Null = compile 0;`을 검사하면 `0` 분기만 결과 타입과 초기화에
