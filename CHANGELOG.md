@@ -2,6 +2,8 @@
 
 ## Core 1.0 설계 — 미출시
 
+- `String ! ReadError, InvalidUTF8Error`와 각 단일 결점 타입을 함수, 매개변수, 지역 변수에 명시할 수 있다. 처리하지 않은 입력 결점을 함수 경계에서 누락하면 컴파일 오류가 발생한다.
+
 - 기본 표준 입력이나 지정한 읽기 스트림에서 `inputLine`으로 UTF-8 한 줄을 읽는다. LF와 CRLF를 그대로 보존하며 EOF에서는 빈 문자열을 반환한다. 읽기 실패와 유효하지 않은 UTF-8을 각각 `ReadError`와 `InvalidUTF8Error`로 구분한다.
 
 - `printLine`으로 UTF-8 문자열, 현재 컴파일러의 정수·Byte·Boolean·Null 값을 기본 표준 출력이나 지정한 쓰기 스트림에 출력한다. 본문 없이 호출하면 LF 하나를 쓰며, 쓰기 실패는 `WriteError`로 처리한다. 같은 출력 경로의 `print`는 개행을 추가하지 않는다. `print("")`는 스트림에 쓰기를 시도하지 않는다.
