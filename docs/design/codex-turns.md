@@ -22666,3 +22666,16 @@ Core 0 표준 문서 정리와 Core 1의 32개 구현 단계를 구분했고, �
 기존 포크 브랜치를 유지했으며 새 PR이나 언어 규칙을 추가하지 않았다.
 
 </details>
+
+<a id="turn-baze-core1-35-nullable-scalar-contracts"></a>
+
+<details>
+<summary>9. 기존 포크 브랜치의 다음 구현</summary>
+
+**사용자 발화** · 다음 구현 사항을 알아서 정하고, 구현하고 커밋에 푸시까지 해.
+
+**최종 응답 요지** · `Integer32 | Null`·`Byte | Null`·`Boolean | Null`을 런타임 함수의
+매개변수와 반환 타입, 변수 주석에서 지원했다. `null`과 `0`·`false`가 구별되고 허용되지 않는
+인수·반환·대입을 거부하는지 검증했다. 기존 포크 브랜치를 유지하고 별도 PR은 만들지 않았다.
+
+</details>

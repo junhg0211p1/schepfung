@@ -1835,6 +1835,13 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현 요청](codex-turns.md#turn-baze-core1-35-nullable-scalar-contracts)에 따라
+  [합집합에 구성값을 그대로 넣는 기존 규칙](types.md#사용자-정의-타입의-관계)을
+  런타임의 `Integer32 | Null`·`Byte | Null`·`Boolean | Null` 함수 매개변수와 반환 타입,
+  변수의 초기화와 대입에 적용했다. 예를 들어 `function(value: Boolean | Null): Boolean | Null`
+  계약에 `false`를 넘겨 그대로 반환하면 값은 `null`이 아닌 `false`다. 레코드·클래스 필드와
+  컴파일 시점 합집합 처리는 이번 구현 범위가 아니다. 새 언어 규칙은 추가하지 않았다.
+
 - [후속 구현 요청](codex-turns.md#turn-baze-core1-34-scalar-type-match)에 따라
   [승인된 `getType` 타입 분기](syntax.md#gettype으로-타입-분기)를
   `Integer32`·`Byte`·`Boolean`·`String`·`Null`의 단일 타입에 적용했다. 런타임에서는

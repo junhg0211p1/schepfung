@@ -2,6 +2,8 @@
 
 ## Core 1.0 설계 — 미출시
 
+- 런타임 함수의 매개변수와 반환 타입, 변수 주석에서 `Integer32 | Null`·`Byte | Null`·`Boolean | Null`을 지원한다. 호출·반환·대입을 거쳐도 `null`과 `0`·`false`를 구별한다.
+
 - `match getType(...)`에서 `Integer32`·`Byte`·`Boolean`·`String`·`Null` 단일 타입을 런타임과 컴파일 시점에 분기할 수 있다. 런타임의 `Boolean | Null`도 지원한다. 검사 대상은 한 번 평가하며, 단일 타입이 앞 분기에서 모두 처리되면 `otherwise`는 경고하고 결과 타입에서 제외한다.
 
 - 값 `match`에서 `null`을 분기로 지정할 수 있다. 런타임의 널 가능 `Integer32`·`Byte`·`Boolean`·`String`은 널과 실제 값을 구별한다. 널 가능 `Boolean`과 `Byte`는 널까지 포함한 모든 경우를 처리하면 `otherwise`를 생략할 수 있다. 검사 대상이 `Null`인 값 분기는 컴파일 시점에도 지원한다.

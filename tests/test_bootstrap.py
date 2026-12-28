@@ -626,6 +626,70 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_nullable_scalars_cross_runtime_function_boundaries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "nullable-scalar-contracts.schepf"
+            program = directory / "nullable-scalar-contracts"
+            source.write_text("""
+                let number = function(value: Integer32 | Null): (Integer32 | Null) { return value; };
+                let flag = function(present: Boolean): Boolean | Null {
+                    if present { return false; };
+                    return null;
+                };
+                let flip = function(value: (Boolean | Null)): Boolean | Null {
+                    return match getType(value) { Boolean then !value, Null then null, };
+                };
+                let byte = function(present: Boolean, value: Byte | Null): Byte | Null {
+                    return if present then value else null;
+                };
+                let literalByte = function(): Byte | Null { return 255; };
+                hold n: *Integer32 | Null;
+                n = number(null);
+                printLine(n) handle quit 9;
+                n = number(0);
+                printLine(n) handle quit 9;
+                n = number(n);
+                printLine(n ?? 42) handle quit 9;
+                let yes: Boolean | Null = true;
+                hold b: *(Boolean | Null) = flag(true);
+                printLine(match getType(b) { Boolean then b, Null then true, }) handle quit 9;
+                b = flag(false);
+                printLine(b) handle quit 9;
+                b = yes;
+                printLine(b) handle quit 9;
+                printLine(flip(b)) handle quit 9;
+                printLine(flip(null)) handle quit 9;
+                let max: Byte | Null = byte(true, 255);
+                hold result: *Byte | Null = byte(false, 0);
+                printLine(result) handle quit 9;
+                result = max;
+                printLine(result) handle quit 9;
+                result = 0;
+                printLine(match result { 0 then 8, null then 9, otherwise 7, }) handle quit 9;
+                printLine(literalByte()) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program), b"null\n0\n0\nfalse\nnull\ntrue\nfalse\nnull\nnull\n255\n8\n255\n")
+
+            for invalid, diagnostic in (
+                (b"let x: Byte | Null = 256;", b"outside the Byte range"),
+                (b"hold x: *Integer32 | Null; printLine(x);", b"variable may be uninitialized"),
+                (b"let x: Integer32 | Null = true;", b"type mismatch"),
+                (b"let x: Integer32 = 7; let y: Byte | Null = x;", b"type mismatch"),
+                (b"hold x: *Boolean | Null = true; x = 0;", b"type mismatch"),
+                (b"let f = function(): Boolean | Null { return 1; };", b"type mismatch"),
+                (b"let f = function(x: Boolean | Null): Null { return null; }; f(0);", b"type mismatch"),
+                (b"let f = function(x: Integer32 | Null): Integer32 { return x; };", b"type mismatch"),
+                (b"let R = record { x: Byte | Null; };", b"type mismatch"),
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(diagnostic, result.stderr)
+
     def test_core1_match_narrows_nullable_string(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
