@@ -1176,6 +1176,40 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual((rejected.returncode, rejected.stdout), (1, b""))
             self.assertIn(b"error:", rejected.stderr)
 
+    def test_core1_is_accepts_type_expressions_and_evaluates_operands_in_order(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "type-expression.schepf"
+            program = directory / "type-expression"
+            source.write_text("""
+                let left = function(): String {
+                    print("L") handle quit 9;
+                    return "text";
+                };
+                let right = function(): String {
+                    print("R") handle quit 9;
+                    return "another";
+                };
+                printLine((left()) !is (getType(right()))) handle quit 9;
+                printLine("text" is getType("")) handle quit 9;
+                let line = inputLine() handle;
+                printLine(getType(line) is (if line == null then Null else String)) handle quit 9;
+                printLine(compile (42 is (if true then Integer32 else Byte))) handle quit 9;
+                printLine(line is (String | Null)) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            expected = b"LRfalse\ntrue\ntrue\ntrue\ntrue\n"
+            self.assertEqual(self.run_checked(program, input=b"text\n"), expected)
+            self.assertEqual(self.run_checked(program, input=b"\xff\n"), expected)
+
+            for invalid in (b'1 is (1 + 2);', b'1 !is (if true then 1 else 2);'):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

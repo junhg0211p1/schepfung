@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_26-type-expressions)에
+  따라 `is`와 `!is`에 `getType(...)`과 괄호로 묶은 타입 값 식을
+  연결했다. 런타임과 컴파일 시점에 왼쪽부터 피연산자를 평가하며,
+  우변은 타입 값이어야 한다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_25-type-target-bindings)에
   따라 타입 값을 담은 바인딩을 `is`와 `!is`의 오른쪽에 쓸 수 있게
   했다. 타입 값 검사는 저장된 타입에 대해 기존 구성 타입과 인터페이스
