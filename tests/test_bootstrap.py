@@ -1402,6 +1402,62 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_compile_named_while_transfers_to_the_enclosing_loop(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "compile-named-while.schepf"
+            program = directory / "compile-named-while"
+            source.write_text("""
+                let result = compile scope {
+                    hold count = 0;
+                    let outer = 40;
+                    let value = while true named outer {
+                        count = count + 1;
+                        while true named inner {
+                            if count < 3 { continue to outer; };
+                            break (count = count + 1) + outer to outer;
+                        };
+                    };
+                    yield value + count * 100;
+                };
+                let empty = compile while true named outer {
+                    while true { break to outer; };
+                };
+                let exhausted = compile while false named outer {};
+                let countDown = compile function(n: Integer32): Integer32 {
+                    let value = while true named outer {
+                        while true named inner {
+                            if n == 0 { break 1 to outer; };
+                            let next = countDown(n - 1);
+                            break next + 1 to outer;
+                        };
+                    };
+                    return value;
+                };
+                printLine(result) handle quit 9;
+                printLine(empty) handle quit 9;
+                printLine(exhausted) handle quit 9;
+                printLine(compile countDown(3)) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program), b"444\nnull\nnull\n4\n")
+
+            for invalid in (
+                b"let x = compile while true named outer { break to unknown; };",
+                b"let x = compile while true named outer { while false named outer {}; break; };",
+                b"let x = compile scope { while true named first { break; }; "
+                b"while true { continue to first; }; };",
+                b"let stop = compile function(): Null { break to outer; }; "
+                b"let x = compile while true named outer { stop(); break; };",
+                b"while true named outer { let x = compile scope { break to outer; }; break; };",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"invalid control flow", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

@@ -294,7 +294,7 @@ let MethodNode = record { base: Integer32; publicFlag: Boolean; mutableReceiver:
 let SyntaxNode = EmptyNode | WhileNode | CallNode | BinaryNode | ClassNode | ClassFieldNode | MethodNode;
 
 let EmittedValue = record { typeCode: Integer32; registerId: Integer32; };
-let EvaluatedValue = record { typeCode: Integer32; data: Integer32; flow: Integer32; };
+let EvaluatedValue = record { typeCode: Integer32; data: Integer32; flow: Integer32; targetLoop: Integer32; };
 
 // Every control expression can own a join, and every terminating AST node can
 // contribute an incoming edge. Both are indexed by the corresponding node.
@@ -321,6 +321,7 @@ let FlowState = record {
     constantType: Integer32;
     constantData: Integer32;
     outerLoop: Integer32;
+    evalOuterLoop: Integer32;
     loopTest: Integer32;
     loopExit: Integer32;
     loopCapturesValue: Boolean;
@@ -359,6 +360,7 @@ let CodegenState = record {
     allocationLabel: Integer32;
     bodyLabel: Integer32;
     evalHead: Integer32;
+    evalLoopScope: Integer32;
     evalSteps: Integer32;
     evalRuntimeConstants: Boolean;
     memberOwner: Integer32;
@@ -3269,11 +3271,11 @@ let restoreArgumentStack = function(mem: &Buffer, output: &GrowBuffer<Integer32>
 };
 
 let evaluated = function(code: Integer32, data: Integer32): EvaluatedValue {
-    return EvaluatedValue { typeCode: code, data: data, flow: 0 };
+    return EvaluatedValue { typeCode: code, data: data, flow: 0, targetLoop: 0 };
 };
 
-let evaluationExit = function(value: EvaluatedValue, kind: Integer32): EvaluatedValue {
-    return EvaluatedValue { typeCode: value.typeCode, data: value.data, flow: kind };
+let evaluationExit = function(value: EvaluatedValue, kind: Integer32, target: Integer32): EvaluatedValue {
+    return EvaluatedValue { typeCode: value.typeCode, data: value.data, flow: kind, targetLoop: target };
 };
 
 let evalSlot = function(source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
@@ -3588,6 +3590,26 @@ let emitDynamicTypeTest = function(mem: &Buffer, output: &GrowBuffer<Integer32>,
         declaration = mem[declaration + NODE_NEXT];
     };
     return emitEqualityBoolean(&mem, &output, codegen, matches, negated);
+};
+
+let findNamedLoop = function(mem: &Buffer, source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
+        flows: &GrowBuffer<FlowState>, inner: Integer32, name: Integer32, evaluating: Boolean): Integer32 {
+    hold loop: *Integer32 = inner;
+    while loop > 0 {
+        let candidate = mem[loop + NODE_THIRD];
+        if candidate > 0 && sameName(&source, &tokens, candidate, name) { return loop; };
+        let state = flows[nodeIndex(loop)];
+        loop = if evaluating state.evalOuterLoop else state.outerLoop;
+    };
+    return 0;
+};
+
+let setEvalOuterLoop = function(flows: &GrowBuffer<FlowState>, slot: Integer32, outer: Integer32): Integer32 {
+    hold state: *FlowState = flows[slot];
+    let previous = state.evalOuterLoop;
+    state.evalOuterLoop = outer;
+    flows[slot] = state;
+    return previous;
 };
 
 let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &*CodegenState,
@@ -4120,12 +4142,15 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         let before = (*codegen).evalHead;
         let visible = (*codegen).visibleDeclaration;
         let runtimeConstants = (*codegen).evalRuntimeConstants;
+        let callerLoop = (*codegen).evalLoopScope;
         (*codegen).evalHead = arguments;
+        (*codegen).evalLoopScope = 0;
         (*codegen).evalRuntimeConstants = false;
         (*codegen).visibleDeclaration = routine;
         let result = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
             mem[mem[routine + NODE_THIRD] + NODE_FIRST], EVAL_STATEMENTS, depth + 1);
         (*codegen).evalHead = before;
+        (*codegen).evalLoopScope = callerLoop;
         (*codegen).evalRuntimeConstants = runtimeConstants;
         (*codegen).visibleDeclaration = visible;
         if result.flow !== TOKEN_RETURN { reject(&source, offset, ERROR_CONTROL_FLOW); };
@@ -4164,36 +4189,53 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         if value.typeCode <= 0 || isBuffer(value.typeCode) || isBorrow(value.typeCode) {
             reject(&source, offset, ERROR_COMPILE_RESULT);
         };
-        return evaluationExit(value, kind);
+        return evaluationExit(value, kind, 0);
     };
     if kind == TOKEN_BREAK || kind == TOKEN_CONTINUE {
-        if second > 0 { reject(&source, tokens[second].byteOffset, ERROR_CONTROL_FLOW); };
-        if first == 0 { return evaluationExit(evaluated(TOKEN_NULL, 0), kind); };
+        hold target: *Integer32 = (*codegen).evalLoopScope;
+        if second > 0 {
+            target = findNamedLoop(&mem, &source, &tokens, &flows, target, second, true);
+            if target == 0 { reject(&source, tokens[second].byteOffset, ERROR_CONTROL_FLOW); };
+        };
+        if target == 0 { reject(&source, offset, ERROR_CONTROL_FLOW); };
+        if first == 0 { return evaluationExit(evaluated(TOKEN_NULL, 0), kind, target); };
         let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap, first, EVAL_VALUE, depth + 1);
         if value.flow !== 0 { return value; };
         if isBuffer(value.typeCode) || isBorrow(value.typeCode) { reject(&source, offset, ERROR_TYPE); };
-        return evaluationExit(value, kind);
+        return evaluationExit(value, kind, target);
     };
     if kind == TOKEN_WHILE {
-        if mem[node + NODE_THIRD] > 0 { reject(&source, offset, ERROR_CONTROL_FLOW); };
+        let name = mem[node + NODE_THIRD];
+        let enclosingLoop = (*codegen).evalLoopScope;
+        if name > 0 && findNamedLoop(&mem, &source, &tokens, &flows, enclosingLoop, name, true) > 0 {
+            reject(&source, tokens[name].byteOffset, ERROR_CONTROL_FLOW);
+        };
+        let slot = nodeIndex(node);
+        // A recursive call can re-enter this node with a different loop chain.
+        let savedLink = setEvalOuterLoop(&flows, slot, enclosingLoop);
+        (*codegen).evalLoopScope = node;
         let bindingBase = (*codegen).evalHead;
+        hold result: *EvaluatedValue = evaluated(TOKEN_NULL, 0);
         while true {
             let condition = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
                 first, EVAL_VALUE, depth + 1);
             hold iteration: *EvaluatedValue = condition;
             if condition.flow == 0 {
                 if condition.typeCode !== TOKEN_BOOLEAN { reject(&source, offset, ERROR_TYPE); };
-                if condition.data == 0 {
-                    (*codegen).evalHead = bindingBase;
-                    return evaluated(TOKEN_NULL, 0);
-                };
+                if condition.data == 0 { break; };
                 iteration = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
                     mem[second + NODE_FIRST], EVAL_STATEMENTS, depth + 1);
             };
             (*codegen).evalHead = bindingBase;
-            if iteration.flow == TOKEN_BREAK { return evaluated(iteration.typeCode, iteration.data); };
-            if iteration.flow !== 0 && iteration.flow !== TOKEN_CONTINUE { return iteration; };
+            if iteration.flow !== 0 {
+                if iteration.targetLoop !== node { result = iteration; break; };
+                if iteration.flow == TOKEN_BREAK { result = evaluated(iteration.typeCode, iteration.data); break; };
+            };
         };
+        (*codegen).evalHead = bindingBase;
+        (*codegen).evalLoopScope = enclosingLoop;
+        setEvalOuterLoop(&flows, slot, savedLink);
+        return result;
     };
     reject(&source, offset, ERROR_TYPE);
     quit 1;
@@ -4207,6 +4249,7 @@ let evaluateCompile = function(mem: &Buffer, source: &GrowBuffer<Integer32>, cod
     hold cache: *FlowState = flows[slot];
     if cache.constantType > 0 { return evaluated(cache.constantType, cache.constantData); };
     (*codegen).evalHead = 0;
+    (*codegen).evalLoopScope = 0;
     (*codegen).evalSteps = EVAL_STEP_LIMIT;
     (*codegen).evalRuntimeConstants = runtimeConstants;
     let result = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
@@ -4381,17 +4424,6 @@ let narrowComparisonCondition = function(mem: &Buffer, source: &GrowBuffer<Integ
     let strict = kind == TOKEN_STRICT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL;
     narrowComparedBinding(&mem, &source, &output, codegen, &tokens, &bindings, first, second, strict, truth == equality);
     return narrowComparedBinding(&mem, &source, &output, codegen, &tokens, &bindings, second, first, strict, truth == equality);
-};
-
-let findNamedLoop = function(mem: &Buffer, source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
-        flows: &GrowBuffer<FlowState>, inner: Integer32, name: Integer32): Integer32 {
-    hold loop: *Integer32 = inner;
-    while loop > 0 {
-        let candidate = mem[loop + NODE_THIRD];
-        if candidate > 0 && sameName(&source, &tokens, candidate, name) { return loop; };
-        loop = flows[nodeIndex(loop)].outerLoop;
-    };
-    return 0;
 };
 
 // Expressions, value control, and statement lists recurse into one another.
@@ -6488,7 +6520,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         if (kind == TOKEN_BREAK) || (kind == TOKEN_CONTINUE) {
             hold owner: *Integer32 = (*codegen).loopScope;
             if second > 0 {
-                owner = findNamedLoop(&mem, &source, &tokens, &flows, owner, second);
+                owner = findNamedLoop(&mem, &source, &tokens, &flows, owner, second, false);
                 if owner == 0 { reject(&source, tokens[second].byteOffset, ERROR_CONTROL_FLOW); };
             };
             if owner == 0 { reject(&source, tokens[token].byteOffset, ERROR_CONTROL_FLOW); };
@@ -6522,7 +6554,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             let capture = mode == EMIT_LOOP_VALUE;
             let previousLoop = (*codegen).loopScope;
             let name = mem[node + NODE_THIRD];
-            if name > 0 && findNamedLoop(&mem, &source, &tokens, &flows, previousLoop, name) > 0 {
+            if name > 0 && findNamedLoop(&mem, &source, &tokens, &flows, previousLoop, name, false) > 0 {
                 reject(&source, tokens[name].byteOffset, ERROR_CONTROL_FLOW);
             };
             let test = freshId(codegen);
@@ -7364,7 +7396,7 @@ hold codegenState: *CodegenState = CodegenState {
     yieldScope: 0, ifScope: 0, loopScope: 0,
     callOwner: 0,
     allocationHead: 0, allocationLabel: 0, bodyLabel: 0,
-    evalHead: 0, evalSteps: 0, evalRuntimeConstants: false, memberOwner: 0,
+    evalHead: 0, evalLoopScope: 0, evalSteps: 0, evalRuntimeConstants: false, memberOwner: 0,
 };
 let tokens = growBuffer<Token>();
 let output = growBuffer<Integer32>();
@@ -7382,7 +7414,7 @@ let emptyFlow = FlowState {
     assignmentStart: 0, assignmentCount: 0, assignmentEdges: 0,
     allocationType: 0, allocationRegister: 0, previousAllocation: 0,
     entryCall: 0, enclosingCall: 0, argumentStack: 0, constantType: 0, constantData: 0,
-    outerLoop: 0, loopTest: 0, loopExit: 0, loopCapturesValue: false, loopMark: 0,
+    outerLoop: 0, evalOuterLoop: 0, loopTest: 0, loopExit: 0, loopCapturesValue: false, loopMark: 0,
 };
 let nodeCount = nodeIndex(parserState.nodeEnd);
 while flows.length < nodeCount { append(&flows, emptyFlow); };
