@@ -947,6 +947,47 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_guard_preserves_only_the_reachable_refinement(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "guard-narrowing.schepf"
+            program = directory / "guard-narrowing"
+            source.write_text("""
+                let unwrap = function(value: String | Null): String {
+                    if value === null { return "recovered;"; };
+                    return value;
+                };
+                let reverse = function(value: String | Null): String {
+                    if value !== null {} else { return "recovered;"; };
+                    return value;
+                };
+                let text: String | Null = inputLine() handle;
+                print(unwrap(text)) handle quit 8;
+                print(reverse(text)) handle quit 8;
+                let byte = io::stdin().readByte() handle quit 8;
+                if byte === null { quit 7; };
+                io::stdout().writeByte(byte) handle quit 8;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"hello\nX"), b"hello\nhello\nX")
+            recovered = subprocess.run(
+                [program], input=b"\xff\n", capture_output=True, timeout=30,
+            )
+            self.assertEqual((recovered.returncode, recovered.stdout, recovered.stderr),
+                             (7, b"recovered;recovered;", b""))
+
+            for invalid in (
+                b'let f = function(v: String | Null): String { if v === null {} else {}; return v; };',
+                b'let f = function(v: String | Null): String { '
+                b'scope { if v === null { yield null; }; }; return v; };',
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
