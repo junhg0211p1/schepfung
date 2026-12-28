@@ -1280,6 +1280,55 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout), (1, b""))
             self.assertIn(b"error:", result.stderr)
 
+    def test_core1_match_excludes_results_when_subject_is_known(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "reachable-match.schepf"
+            program = directory / "reachable-match"
+            source.write_text(r"""
+                let subject = compile (1 + 1);
+                let number: Integer32 = match subject {
+                    1 then "unreachable",
+                    2 then 7,
+                    otherwise false,
+                };
+                let text: Integer32 = match "한\x00" {
+                    "한" then "unreachable",
+                    "한\0" { yield 8; },
+                    otherwise false,
+                };
+                let fallback: Integer32 = match "other" {
+                    "known" then "unreachable",
+                    otherwise 9,
+                };
+                let boolean: Integer32 = match true {
+                    true then 10,
+                    false then "unreachable",
+                };
+                hold value: *Integer32;
+                match 1 { 1 then value = 11, otherwise, };
+                printLine(number) handle quit 9;
+                printLine(text) handle quit 9;
+                printLine(fallback) handle quit 9;
+                printLine(boolean) handle quit 9;
+                printLine(value) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program), b"7\n8\n9\n10\n11\n")
+
+            for invalid in (
+                b'match 1 { 1 then, };',
+                b'match 1 { 1 then, "wrong type" then, otherwise, };',
+                b'let f = function(flag: Boolean): Integer32 { '
+                b'return match flag { true then 1, false then "still reachable", }; };',
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

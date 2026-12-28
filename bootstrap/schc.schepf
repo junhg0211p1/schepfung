@@ -4214,7 +4214,7 @@ let emitEvaluated = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codeg
     return emitted(value.typeCode, emitConstant(&mem, &output, codegen, value.data));
 };
 
-let literalConditionOperand = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
+let literalOperand = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         tokens: &GrowBuffer<Token>, node: Integer32): EvaluatedValue {
     let token = mem[node + NODE_TOKEN];
     let kind = tokens[token].kind;
@@ -4233,32 +4233,40 @@ let literalConditionOperand = function(mem: &Buffer, source: &GrowBuffer<Integer
     return evaluated(0, 0);
 };
 
+let knownOperand = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &*CodegenState,
+        tokens: &GrowBuffer<Token>, bindings: &Buffer<Binding>, flows: &GrowBuffer<FlowState>,
+        node: Integer32): EvaluatedValue {
+    let token = mem[node + NODE_TOKEN];
+    let category = mem[node];
+    hold constant: *Integer32 = 0;
+    if category == TOKEN_COMPILE {
+        constant = node;
+    } else if category == NODE_ATOM && tokens[token].kind == TOKEN_IDENTIFIER {
+        let slot = findBinding(&mem, &source, codegen, &tokens, &bindings, token);
+        if slot > 0 { constant = bindings[slot].constantNode; };
+    };
+    if constant > 0 {
+        let cached = flows[nodeIndex(constant)];
+        return evaluated(cached.constantType, cached.constantData);
+    };
+    return literalOperand(&mem, &source, &tokens, node);
+};
+
 let knownIfBranch = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &*CodegenState,
         syntax: &Buffer<SyntaxNode>, tokens: &GrowBuffer<Token>, bindings: &Buffer<Binding>,
         flows: &GrowBuffer<FlowState>, node: Integer32): Integer32 {
     let token = mem[node + NODE_TOKEN];
     let kind = tokens[token].kind;
     let category = mem[node];
-    let literal = literalConditionOperand(&mem, &source, &tokens, node);
-    if literal.typeCode == TOKEN_BOOLEAN { return 1 - literal.data; };
-    hold constant: *Integer32 = 0;
-    if category == TOKEN_COMPILE {
-        constant = node;
-    } else if category == NODE_ATOM && kind == TOKEN_IDENTIFIER {
-        let slot = findBinding(&mem, &source, codegen, &tokens, &bindings, token);
-        if slot > 0 { constant = bindings[slot].constantNode; };
-    };
-    if constant > 0 {
-        let cached = flows[nodeIndex(constant)];
-        if cached.constantType == TOKEN_BOOLEAN { return 1 - cached.constantData; };
-    };
+    let known = knownOperand(&mem, &source, codegen, &tokens, &bindings, &flows, node);
+    if known.typeCode == TOKEN_BOOLEAN { return 1 - known.data; };
     if category == NODE_PREFIX && kind == b'!' {
         let branch = knownIfBranch(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, mem[node + NODE_FIRST]);
         return if branch < 0 then -1 else 1 - branch;
     };
     if category !== NODE_BINARY || precedence(kind) !== PRECEDENCE_COMPARISON { return -1; };
-    let left = literalConditionOperand(&mem, &source, &tokens, nodePart(&mem, &syntax, node, 0));
-    let right = literalConditionOperand(&mem, &source, &tokens, nodePart(&mem, &syntax, node, 1));
+    let left = literalOperand(&mem, &source, &tokens, nodePart(&mem, &syntax, node, 0));
+    let right = literalOperand(&mem, &source, &tokens, nodePart(&mem, &syntax, node, 1));
     if left.typeCode == 0 || right.typeCode == 0 { return -1; };
     let equality = kind == TOKEN_EQUAL || kind == TOKEN_STRICT_EQUAL;
     let inequality = kind == TOKEN_NOT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL;
@@ -4444,6 +4452,10 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             };
             if controlKind == TOKEN_MATCH && mem[control + NODE_THIRD] > 0 {
                 let domainSize = matchDomainSize(&source, subject.typeCode, tokens[token].byteOffset);
+                let matchOperand = mem[control + NODE_FIRST];
+                let known = knownOperand(&mem, &source, codegen, &tokens, &bindings, &flows, matchOperand);
+                let constantSubject = known.typeCode == subject.typeCode;
+                hold selected: *Boolean = false;
                 let firstArm = mem[control + NODE_SECOND];
                 hold arm: *Integer32 = firstArm;
                 (*codegen).yieldScope = control;
@@ -4460,6 +4472,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                             break;
                         };
                         complete = true;
+                        if constantSubject && selected { break; };
                     } else {
                         let label = scalarMatchLabel(&mem, &source, &tokens, arm, subject.typeCode);
                         if shadowedScalarArm(&mem, &source, &tokens, firstArm, arm, label, subject.typeCode) {
@@ -4467,30 +4480,38 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                             continue;
                         };
                         covered = covered + 1;
-                        let yes = freshId(codegen);
-                        next = freshId(codegen);
-                        let equal = startInstruction(&mem, &output, codegen);
-                        if subject.typeCode == TOKEN_STRING {
-                            appendBytes(&output, b"call i1 @sch.string.equal(ptr ");
-                            emitRegister(&output, subject.registerId);
-                            appendBytes(&output, b", ptr @.bytes.");
-                            emitNumber(&output, label);
-                            appendBytes(&output, b")");
+                        if constantSubject {
+                            if !sameMatchLabel(&source, &tokens, known.data, label, subject.typeCode) {
+                                arm = mem[arm + NODE_NEXT];
+                                continue;
+                            };
                         } else {
-                            appendBytes(&output, b"icmp eq i32 ");
-                            emitRegister(&output, subject.registerId);
-                            appendBytes(&output, b", ");
-                            emitNumber(&output, label);
+                            let yes = freshId(codegen);
+                            next = freshId(codegen);
+                            let equal = startInstruction(&mem, &output, codegen);
+                            if subject.typeCode == TOKEN_STRING {
+                                appendBytes(&output, b"call i1 @sch.string.equal(ptr ");
+                                emitRegister(&output, subject.registerId);
+                                appendBytes(&output, b", ptr @.bytes.");
+                                emitNumber(&output, label);
+                                appendBytes(&output, b")");
+                            } else {
+                                appendBytes(&output, b"icmp eq i32 ");
+                                emitRegister(&output, subject.registerId);
+                                appendBytes(&output, b", ");
+                                emitNumber(&output, label);
+                            };
+                            appendBytes(&output, b"\n  br i1 ");
+                            emitRegister(&output, equal);
+                            appendBytes(&output, b", label ");
+                            emitLabelRef(&output, yes);
+                            appendBytes(&output, b", label ");
+                            emitLabelRef(&output, next);
+                            emitByte(&output, b'\n');
+                            emitLabel(&mem, &output, codegen, yes);
                         };
-                        appendBytes(&output, b"\n  br i1 ");
-                        emitRegister(&output, equal);
-                        appendBytes(&output, b", label ");
-                        emitLabelRef(&output, yes);
-                        appendBytes(&output, b", label ");
-                        emitLabelRef(&output, next);
-                        emitByte(&output, b'\n');
-                        emitLabel(&mem, &output, codegen, yes);
                     };
+                    selected = true;
                     let block = mem[arm + NODE_SECOND];
                     let result = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings,
                         &flows, &assignments, &evalHeap, mem[block + NODE_FIRST], EMIT_STATEMENTS, depth + 1, 0);
@@ -4506,14 +4527,14 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                         };
                     };
                     (*codegen).bindingEnd = bindingBase;
-                    if !fallback { emitLabel(&mem, &output, codegen, next); };
+                    if next > 0 { emitLabel(&mem, &output, codegen, next); };
                     arm = mem[arm + NODE_NEXT];
                 };
                 if !complete {
                     if domainSize == 0 || covered !== domainSize {
                         reject(&source, tokens[token].byteOffset, ERROR_INCOMPLETE_MATCH);
                     };
-                    appendBytes(&output, b"  unreachable\n");
+                    if !constantSubject { appendBytes(&output, b"  unreachable\n"); };
                 };
             } else if controlKind == TOKEN_MATCH {
                 let arms = mem[control + NODE_SECOND];

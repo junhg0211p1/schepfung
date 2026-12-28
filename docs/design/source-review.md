@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_29-reachable-match)에
+  따라 값 기반 `match`에서 대상 리터럴과 `compile` 상수를 이용해
+  도달 가능한 결과와 초기화 경로를 계산한다. 전체 분기 누락과 중복,
+  리터럴 타입은 별도로 검사한다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_28-reachable-if)에 따라
   [도달 불가능한 yield](syntax.md#값을-내는-조건문과-반복문) 규칙을
   불리언 리터럴, 리터럴 비교, `compile` 불리언 상수를 쓰는 `if`에
