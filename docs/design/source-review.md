@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_28-reachable-if)에 따라
+  [도달 불가능한 yield](syntax.md#값을-내는-조건문과-반복문) 규칙을
+  불리언 리터럴, 리터럴 비교, `compile` 불리언 상수를 쓰는 `if`에
+  적용했다. 선택할 수 없는 분기는 결과 타입 및 초기화 경로에 포함하지 않는다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_27-assert)에 따라
   문장형 `assert`의 `handle quit`과 블록 핸들러를 구현했다.
   조건이 거짓인 경로에서만 핸들러를 실행하고, 그것이 종료하는 경우

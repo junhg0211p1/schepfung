@@ -4214,6 +4214,67 @@ let emitEvaluated = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codeg
     return emitted(value.typeCode, emitConstant(&mem, &output, codegen, value.data));
 };
 
+let literalConditionOperand = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
+        tokens: &GrowBuffer<Token>, node: Integer32): EvaluatedValue {
+    let token = mem[node + NODE_TOKEN];
+    let kind = tokens[token].kind;
+    if mem[node] == NODE_PREFIX && kind == b'-' {
+        let operand = mem[node + NODE_FIRST];
+        let name = mem[operand + NODE_TOKEN];
+        if mem[operand] == NODE_ATOM && tokens[name].kind == TOKEN_DECIMAL {
+            return evaluated(TOKEN_INTEGER32, integerLiteral(&source, &tokens, name, true));
+        };
+    };
+    if mem[node] !== NODE_ATOM { return evaluated(0, 0); };
+    if kind == TOKEN_DECIMAL { return evaluated(TOKEN_INTEGER32, integerLiteral(&source, &tokens, token, false)); };
+    if kind == TOKEN_TRUE || kind == TOKEN_FALSE { return evalBoolean(kind == TOKEN_TRUE); };
+    if kind == TOKEN_NULL { return evaluated(TOKEN_NULL, 0); };
+    if kind == TOKEN_STRING_LITERAL { return evaluated(TOKEN_STRING, token); };
+    return evaluated(0, 0);
+};
+
+let knownIfBranch = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &*CodegenState,
+        syntax: &Buffer<SyntaxNode>, tokens: &GrowBuffer<Token>, bindings: &Buffer<Binding>,
+        flows: &GrowBuffer<FlowState>, node: Integer32): Integer32 {
+    let token = mem[node + NODE_TOKEN];
+    let kind = tokens[token].kind;
+    let category = mem[node];
+    let literal = literalConditionOperand(&mem, &source, &tokens, node);
+    if literal.typeCode == TOKEN_BOOLEAN { return 1 - literal.data; };
+    hold constant: *Integer32 = 0;
+    if category == TOKEN_COMPILE {
+        constant = node;
+    } else if category == NODE_ATOM && kind == TOKEN_IDENTIFIER {
+        let slot = findBinding(&mem, &source, codegen, &tokens, &bindings, token);
+        if slot > 0 { constant = bindings[slot].constantNode; };
+    };
+    if constant > 0 {
+        let cached = flows[nodeIndex(constant)];
+        if cached.constantType == TOKEN_BOOLEAN { return 1 - cached.constantData; };
+    };
+    if category == NODE_PREFIX && kind == b'!' {
+        let branch = knownIfBranch(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, mem[node + NODE_FIRST]);
+        return if branch < 0 then -1 else 1 - branch;
+    };
+    if category !== NODE_BINARY || precedence(kind) !== PRECEDENCE_COMPARISON { return -1; };
+    let left = literalConditionOperand(&mem, &source, &tokens, nodePart(&mem, &syntax, node, 0));
+    let right = literalConditionOperand(&mem, &source, &tokens, nodePart(&mem, &syntax, node, 1));
+    if left.typeCode == 0 || right.typeCode == 0 { return -1; };
+    let equality = kind == TOKEN_EQUAL || kind == TOKEN_STRICT_EQUAL;
+    let inequality = kind == TOKEN_NOT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL;
+    if equality || inequality {
+        let sameType = left.typeCode == right.typeCode;
+        hold equal: *Boolean = false;
+        if sameType {
+            equal = if left.typeCode == TOKEN_STRING sameStringLiteral(&source, &tokens, left.data, right.data)
+                else left.data == right.data;
+        };
+        return if equal == equality 0 else 1;
+    };
+    if left.typeCode !== TOKEN_INTEGER32 || right.typeCode !== TOKEN_INTEGER32 { return -1; };
+    return 1 - evalBinary(&source, kind, left.data, right.data, tokens[token].byteOffset).data;
+};
+
 let comparisonAtomType = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &*CodegenState,
         tokens: &GrowBuffer<Token>, bindings: &Buffer<Binding>, atom: Integer32): Integer32 {
     let name = mem[atom + NODE_TOKEN];
@@ -4349,11 +4410,17 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 (*codegen).ifScope = control;
                 let condition = mem[control + NODE_FIRST];
                 requireType(&source, subject, TOKEN_BOOLEAN, tokens[mem[condition + NODE_TOKEN]].byteOffset);
+                let known = knownIfBranch(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, condition);
                 let yes = freshId(codegen);
                 let no = freshId(codegen);
-                jumpIf(&mem, &output, codegen, subject.registerId, yes, no);
+                if known < 0 { jumpIf(&mem, &output, codegen, subject.registerId, yes, no); }
+                else { jump(&mem, &output, codegen, if known == 0 yes else no); };
                 hold branch: *Integer32 = 0;
                 while branch < 2 {
+                    if known >= 0 && branch !== known {
+                        branch = branch + 1;
+                        continue;
+                    };
                     let block = mem[control + NODE_SECOND + branch];
                     hold label: *Integer32 = yes;
                     if branch == 1 { label = no; };

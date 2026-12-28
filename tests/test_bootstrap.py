@@ -1231,7 +1231,6 @@ class BootstrapTests(unittest.TestCase):
                 assert condition(text !== null) handle quit 7;
                 assert false handle { print("handled;") handle quit 9; };
                 assert false handle quit;
-                print("unreached") handle quit 9;
             """)
             self.run_checked(compiler, "-o", program, source)
             self.assertEqual(self.run_checked(program, input=b"line\n"), b"line\ncheck;handled;")
@@ -1249,6 +1248,37 @@ class BootstrapTests(unittest.TestCase):
                     result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
+
+    def test_core1_if_excludes_unreachable_branch_results(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "reachable-if.schepf"
+            program = directory / "reachable-if"
+            source.write_text("""
+                let ready = compile (3 == 3);
+                let checked: Integer32 = scope {
+                    if 1 > 2 { yield "unreachable"; };
+                    if !(1 === 1) { yield "also unreachable"; };
+                    if ready { yield 7; } else { yield "unreachable"; };
+                };
+                let selected: Integer32 = if compile (2 > 1) then 8 else "unreachable";
+                let literal: Integer32 = if false then "unreachable" else 9;
+                let initialized: *Integer32;
+                if true { initialized = 10; };
+                printLine(checked) handle quit 9;
+                printLine(selected) handle quit 9;
+                printLine(literal) handle quit 9;
+                printLine(initialized) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program), b"7\n8\n9\n10\n")
+
+            invalid = b"let f = function(ready: Boolean): Integer32 { return if ready then 1 else null; };"
+            result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+            self.assertIn(b"error:", result.stderr)
 
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
