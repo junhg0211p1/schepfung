@@ -988,6 +988,46 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_is_tests_the_value_type_at_the_use_site(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "value-type-test.schepf"
+            program = directory / "value-type-test"
+            source.write_text("""
+                let byte: Byte = 7;
+                let text: String | Null = inputLine() handle;
+                let Person = record { number: Integer32; };
+                let p = Person { number: 1 };
+                printLine(byte is Byte && byte !is Integer32) handle quit 9;
+                printLine(text is String | Null) handle quit 9;
+                printLine(text is (String | Null)) handle quit 9;
+                printLine(text is String) handle quit 9;
+                printLine(text is Null) handle quit 9;
+                if text !== null { printLine(text is String) handle quit 9; };
+                printLine(p is Person) handle quit 9;
+                printLine(compile (42 is Integer32 && true !is Byte)) handle quit 9;
+                let result = inputLine();
+                printLine(result is String ! InvalidUTF8Error, ReadError && result !is String) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"ok\n"),
+                             b"true\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\n")
+            self.assertEqual(self.run_checked(program, input=b"\xff\n"),
+                             b"true\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\n")
+
+            for invalid in (
+                b"let value = 1 isnot Boolean;",
+                b"let value = 1 !isnot Boolean;",
+                b"let value = 1 is null;",
+                b"let value = 1 is MissingType;",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

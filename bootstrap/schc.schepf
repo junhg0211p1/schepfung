@@ -108,6 +108,8 @@ let TYPE_NULLABLE_LINE_UTF8_RESULT = compile 360;
 let TYPE_NULLABLE_LINE_RESULT = compile 361;
 let TOKEN_STRICT_EQUAL = compile 362;
 let TOKEN_STRICT_NOT_EQUAL = compile 363;
+let TOKEN_IS = compile 364;
+let TOKEN_NOT_IS = compile 365;
 
 let STANDARD_INPUT = compile 0;
 let STANDARD_OUTPUT = compile 1;
@@ -138,6 +140,7 @@ let NODE_HANDLER = compile 1031;
 let NODE_KEEP = compile 1032;
 let NODE_FILE_FLAG = compile 1033;
 let NODE_NAMED_ARGUMENT = compile 1034;
+let NODE_TYPE_TEST = compile 1035;
 let NODE_INDEX = compile 1005;
 let NODE_BLOCK = compile 1010;
 let NODE_MUTABLE_BINDING = compile 1011;
@@ -512,6 +515,7 @@ let classifyName = function(source: &GrowBuffer<Integer32>, start: Integer32, si
     if matchesBytes(&source, start, size, b"let") { return TOKEN_LET; };
     if matchesBytes(&source, start, size, b"function") { return TOKEN_FUNCTION; };
     if matchesBytes(&source, start, size, b"return") { return TOKEN_RETURN; };
+    if matchesBytes(&source, start, size, b"is") { return TOKEN_IS; };
     if matchesBytes(&source, start, size, b"if") { return TOKEN_IF; };
     if matchesBytes(&source, start, size, b"else") { return TOKEN_ELSE; };
     if matchesBytes(&source, start, size, b"while") { return TOKEN_WHILE; };
@@ -738,10 +742,14 @@ let tokenize = function(source: &GrowBuffer<Integer32>,
             } else if byte == b'!' && next == b'=' && third == b'=' && byteAt(&source, offset + 3) == b'=' {
                 kind = TOKEN_STRICT_NOT_EQUAL;
                 offset = offset + 4;
+            } else if byte == b'!' && next == b'i' && third == b's'
+                    && !isNameStart(byteAt(&source, offset + 3)) && !isDigit(byteAt(&source, offset + 3)) {
+                kind = TOKEN_NOT_IS;
+                offset = offset + 3;
             } else if byte == b'!' {
                 kind = negatedOperator(next, third);
             };
-            if kind == TOKEN_STRICT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL {
+            if kind == TOKEN_STRICT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL || kind == TOKEN_NOT_IS {
                 // These operators already consumed their full spelling.
             } else if kind > 0 {
                 offset = offset + 2;
@@ -977,6 +985,45 @@ let expectType = function(source: &GrowBuffer<Integer32>, parser: &*ParserState,
     return 0;
 };
 
+let expectTestType = function(source: &GrowBuffer<Integer32>, parser: &*ParserState,
+        tokens: &GrowBuffer<Token>): Integer32 {
+    let grouped = accept(parser, &tokens, b'(') > 0;
+    let name = (*parser).tokenIndex;
+    let kind = tokens[name].kind;
+    hold code: *Integer32 = kind;
+    if kind == TOKEN_IDENTIFIER {
+        code = NAMED_TYPE_BASE + name;
+    } else if kind == TOKEN_NULL_TYPE {
+        code = TOKEN_NULL;
+    } else if kind !== TOKEN_STRING && kind !== TOKEN_INTEGER32 && kind !== TOKEN_BOOLEAN
+            && kind !== TOKEN_BYTE && kind !== TOKEN_BYTES {
+        reject(&source, tokens[name].byteOffset, ERROR_TYPE);
+    };
+    advance(parser);
+    let nullable = accept(parser, &tokens, b'|') > 0;
+    if nullable {
+        if kind !== TOKEN_STRING && kind !== TOKEN_INTEGER32 && kind !== TOKEN_BOOLEAN && kind !== TOKEN_BYTE {
+            reject(&source, tokens[name].byteOffset, ERROR_TYPE);
+        };
+        expect(&source, parser, &tokens, TOKEN_NULL_TYPE);
+        code = NULLABLE_TYPE_BASE + kind;
+    };
+    hold closed: *Boolean = false;
+    if grouped && accept(parser, &tokens, b')') > 0 { closed = true; };
+    if accept(parser, &tokens, b'!') > 0 {
+        if kind == TOKEN_STRING {
+            code = expectLineDefects(&source, parser, &tokens, nullable);
+        } else if nullable && (kind == TOKEN_INTEGER32 || kind == TOKEN_BYTE) {
+            expect(&source, parser, &tokens, TOKEN_READ_ERROR);
+            code = if kind == TOKEN_INTEGER32 TYPE_READ_RESULT else TYPE_FILE_READ_RESULT;
+        } else {
+            reject(&source, tokens[name].byteOffset, ERROR_TYPE);
+        };
+    };
+    if grouped && !closed { expect(&source, parser, &tokens, b')'); };
+    return code;
+};
+
 let nodeIndex = function(node: Integer32): Integer32 {
     return (node - AST_BASE) / NODE_SIZE;
 };
@@ -1047,7 +1094,7 @@ let precedence = function(kind: Integer32): Integer32 {
     if kind == TOKEN_OR || kind == TOKEN_NOR { return PRECEDENCE_OR; };
     if kind == TOKEN_AND || kind == TOKEN_NAND { return PRECEDENCE_AND; };
     if (kind == b'<') || (kind == b'>') || (kind == TOKEN_LESS_EQUAL) || (kind == TOKEN_GREATER_EQUAL)
-        || kind == TOKEN_EQUAL || kind == TOKEN_NOT_EQUAL || kind == TOKEN_STRICT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL
+        || kind == TOKEN_EQUAL || kind == TOKEN_NOT_EQUAL || kind == TOKEN_STRICT_EQUAL || kind == TOKEN_STRICT_NOT_EQUAL || kind == TOKEN_IS || kind == TOKEN_NOT_IS
         || (TOKEN_NOT_LESS <= kind && kind <= TOKEN_NOT_GREATER_EQUAL) { return PRECEDENCE_COMPARISON; };
     if (kind == b'+') || (kind == b'-') { return PRECEDENCE_ADDITIVE; };
     if (kind == b'*') || (kind == b'/') || (kind == b'%') { return PRECEDENCE_MULTIPLICATIVE; };
@@ -1202,6 +1249,11 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
         };
         while precedence(current(parser, &tokens)) >= minimum {
             let operator = advance(parser);
+            if tokens[operator].kind == TOKEN_IS || tokens[operator].kind == TOKEN_NOT_IS {
+                let expectedType = expectTestType(&source, parser, &tokens);
+                left = addNode(&source, &mem, parser, &syntax, &tokens, NODE_TYPE_TEST, operator, left, expectedType, 0);
+                continue;
+            };
             let power = precedence(tokens[operator].kind);
             hold rightMinimum: *Integer32 = power + 1;
             if tokens[operator].kind == b'=' || tokens[operator].kind == TOKEN_COALESCE { rightMinimum = power; };
@@ -3333,6 +3385,16 @@ let evalBytesPosition = function(source: &GrowBuffer<Integer32>, tokens: &GrowBu
 
 // Interpret the same parsed nodes used by the runtime emitter. Non-local exits
 // travel with the value until the matching function, loop, or value scope.
+let valueTypeTest = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
+        codegen: &*CodegenState, tokens: &GrowBuffer<Token>, operand: Integer32, expected: Integer32,
+        negated: Boolean): Boolean {
+    hold target: *Integer32 = expected;
+    if expected >= NAMED_TYPE_BASE && !isNullable(expected) {
+        target = requireRecord(&mem, &source, codegen, &tokens, expected - NAMED_TYPE_BASE, (*codegen).visibleDeclaration);
+    };
+    return if negated operand !== target else operand == target;
+};
+
 let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &*CodegenState,
         syntax: &Buffer<SyntaxNode>, tokens: &GrowBuffer<Token>, bindings: &Buffer<Binding>,
         flows: &GrowBuffer<FlowState>, heap: &GrowBuffer<Integer32>, node: Integer32, mode: Integer32,
@@ -3361,6 +3423,11 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         };
         (*codegen).evalHead = before;
         return evaluated(0, 0);
+    };
+    if kind == NODE_TYPE_TEST {
+        let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap, first, EVAL_VALUE, depth + 1);
+        if value.flow !== 0 { return value; };
+        return evalBoolean(valueTypeTest(&mem, &source, codegen, &tokens, value.typeCode, second, tokens[token].kind == TOKEN_NOT_IS));
     };
     if kind == NODE_ATOM {
         let atom = tokens[token].kind;
@@ -4374,6 +4441,13 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             let value = evaluateCompile(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &evalHeap,
                 node, expected, true);
             return emitEvaluated(&mem, &output, codegen, &evalHeap, value);
+        };
+        if category == NODE_TYPE_TEST {
+            let value = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings,
+                &flows, &assignments, &evalHeap, first, EMIT_VALUE, depth + 1, 0);
+            if value.typeCode == TYPE_NO_FLOW { return value; };
+            let matches = valueTypeTest(&mem, &source, codegen, &tokens, value.typeCode, second, kind == TOKEN_NOT_IS);
+            return emitted(TOKEN_BOOLEAN, emitConstant(&mem, &output, codegen, if matches 1 else 0));
         };
         if (category == NODE_ATOM) {
             if (kind == TOKEN_BYTE_LITERAL) { return emitted(TOKEN_INTEGER32, emitConstant(&mem, &output, codegen, literalByte(&source, tokens[token].byteOffset + 2))); };
