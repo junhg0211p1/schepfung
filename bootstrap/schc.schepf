@@ -1457,7 +1457,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             } else if !typeMatch {
                 negative = accept(parser, &tokens, b'-');
                 typeName = expect(&source, parser, &tokens, TOKEN_DECIMAL);
-            } else if armKind == TOKEN_INTEGER32 || armKind == TOKEN_BYTE || armKind == TOKEN_STRING
+            } else if armKind == TOKEN_INTEGER32 || armKind == TOKEN_BYTE || armKind == TOKEN_BOOLEAN || armKind == TOKEN_STRING
                     || armKind == TOKEN_NULL_TYPE || armKind == TOKEN_READ_ERROR {
                 typeName = advance(parser);
             } else {
@@ -1864,6 +1864,11 @@ let isNullable = function(code: Integer32): Boolean {
     return NULLABLE_TYPE_BASE < code;
 };
 
+let isScalarTypeMatchSubject = function(code: Integer32): Boolean {
+    return code == TOKEN_INTEGER32 || code == TOKEN_BYTE || code == TOKEN_BOOLEAN
+        || code == TOKEN_STRING || code == TOKEN_NULL;
+};
+
 let matchDomainSize = function(source: &GrowBuffer<Integer32>, typeCode: Integer32, offset: Integer32): Integer32 {
     if typeCode == TOKEN_NULL { return 1; };
     let nullable = isNullable(typeCode);
@@ -1927,6 +1932,21 @@ let sameMatchLabel = function(source: &GrowBuffer<Integer32>, tokens: &GrowBuffe
 let warnShadowedMatchArm = function(source: &GrowBuffer<Integer32>, offset: Integer32): Integer32 {
     diagnosticLocation(&source, offset);
     return diagnosticText(b": warning: unreachable match branch\n");
+};
+
+let scalarTypeMatchArm = function(mem: &Buffer, source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
+        first: Integer32, subjectType: Integer32, offset: Integer32): Integer32 {
+    if first == 0 { reject(&source, offset, ERROR_INCOMPLETE_MATCH); };
+    let name = tokens[mem[first + NODE_TOKEN]];
+    if name.kind == TOKEN_OTHERWISE { return first; };
+    if builtinTypeName(name.kind) !== subjectType { reject(&source, name.byteOffset, ERROR_TYPE); };
+    let following = mem[first + NODE_NEXT];
+    if following > 0 {
+        let nextName = tokens[mem[following + NODE_TOKEN]];
+        if nextName.kind !== TOKEN_OTHERWISE { reject(&source, nextName.byteOffset, ERROR_TYPE); };
+        warnShadowedMatchArm(&source, nextName.byteOffset);
+    };
+    return first;
 };
 
 let shadowedScalarArm = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
@@ -3973,35 +3993,37 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             if valueResult.flow == 0 { return evaluated(TOKEN_NULL, 0); };
             return valueResult;
         };
-        if !isAggregate(subject.typeCode) || mem[subject.typeCode] !== NODE_UNION_DECLARATION {
-            reject(&source, offset, ERROR_TYPE);
-        };
-        let variant = heap[subject.data];
-        hold arm: *Integer32 = second;
         hold selected: *Integer32 = 0;
-        hold count: *Integer32 = 0;
-        while arm > 0 && tokens[mem[arm + NODE_TOKEN]].kind !== TOKEN_OTHERWISE {
-            let name = mem[arm + NODE_TOKEN];
-            let code = requireRecord(&mem, &source, codegen, &tokens, name, (*codegen).visibleDeclaration);
-            if !hasMember(&mem, subject.typeCode, code) { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
-            hold prior: *Integer32 = second;
-            while prior !== arm {
-                if sameName(&source, &tokens, mem[prior + NODE_TOKEN], name) {
-                    reject(&source, tokens[name].byteOffset, ERROR_TYPE);
-                };
-                prior = mem[prior + NODE_NEXT];
+        hold bound: *EvaluatedValue = subject;
+        if isScalarTypeMatchSubject(subject.typeCode) {
+            selected = scalarTypeMatchArm(&mem, &source, &tokens, second, subject.typeCode, offset);
+        } else {
+            if !isAggregate(subject.typeCode) || mem[subject.typeCode] !== NODE_UNION_DECLARATION {
+                reject(&source, offset, ERROR_TYPE);
             };
-            if code == variant { selected = arm; };
-            count = count + 1;
-            arm = mem[arm + NODE_NEXT];
-        };
-        if arm == 0 && count !== mem[subject.typeCode + NODE_THIRD] {
-            reject(&source, offset, ERROR_INCOMPLETE_MATCH);
-        };
-        hold bound: *EvaluatedValue = evaluated(variant, subject.data + 1);
-        if selected == 0 {
-            selected = arm;
-            bound = subject;
+            let variant = heap[subject.data];
+            hold arm: *Integer32 = second;
+            hold count: *Integer32 = 0;
+            while arm > 0 && tokens[mem[arm + NODE_TOKEN]].kind !== TOKEN_OTHERWISE {
+                let name = mem[arm + NODE_TOKEN];
+                let code = requireRecord(&mem, &source, codegen, &tokens, name, (*codegen).visibleDeclaration);
+                if !hasMember(&mem, subject.typeCode, code) { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
+                hold prior: *Integer32 = second;
+                while prior !== arm {
+                    if sameName(&source, &tokens, mem[prior + NODE_TOKEN], name) {
+                        reject(&source, tokens[name].byteOffset, ERROR_TYPE);
+                    };
+                    prior = mem[prior + NODE_NEXT];
+                };
+                if code == variant { selected = arm; };
+                count = count + 1;
+                arm = mem[arm + NODE_NEXT];
+            };
+            if arm == 0 && count !== mem[subject.typeCode + NODE_THIRD] {
+                reject(&source, offset, ERROR_INCOMPLETE_MATCH);
+            };
+            if selected == 0 { selected = arm; }
+            else { bound = evaluated(variant, subject.data + 1); };
         };
         let before = (*codegen).evalHead;
         (*codegen).evalHead = evalBind(&source, &tokens, &heap, before, mem[selected + NODE_FIRST],
@@ -4652,11 +4674,34 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     };
                     if !constantSubject { appendBytes(&output, b"  unreachable\n"); };
                 };
+            } else if controlKind == TOKEN_MATCH && isScalarTypeMatchSubject(subject.typeCode) {
+                let arm = scalarTypeMatchArm(&mem, &source, &tokens, mem[control + NODE_SECOND],
+                    subject.typeCode, tokens[token].byteOffset);
+                (*codegen).yieldScope = control;
+                (*codegen).ifScope = control;
+                let slot = bind(&source, &mem, codegen, &tokens, &bindings, mem[arm + NODE_FIRST],
+                    subject.typeCode, subject.registerId, false);
+                hold snapshot: *Binding = bindings[slot];
+                snapshot.narrowedValue = true;
+                bindings[slot] = snapshot;
+                let block = mem[arm + NODE_SECOND];
+                let result = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows,
+                    &assignments, &evalHeap, mem[block + NODE_FIRST], EMIT_STATEMENTS, depth + 1, 0);
+                if result.typeCode !== TYPE_NO_FLOW {
+                    if captured {
+                        let nullValue = emitConstant(&mem, &output, codegen, 0);
+                        addResult(&source, &mem, &output, codegen, &bindings, &flows, &assignments,
+                            control, arm, emitted(TOKEN_NULL, nullValue), tokens[mem[arm + NODE_TOKEN]].byteOffset);
+                    } else {
+                        recordAssignmentEdge(codegen, &bindings, &flows, &assignments, control);
+                        jump(&mem, &output, codegen, end);
+                        fallthrough = true;
+                    };
+                };
             } else if controlKind == TOKEN_MATCH {
                 let arms = mem[control + NODE_SECOND];
                 let unionType = subject.typeCode;
-                let optionalScalar = unionType == NULLABLE_TYPE_BASE + TOKEN_BYTE
-                    || unionType == NULLABLE_TYPE_BASE + TOKEN_INTEGER32 || unionType == TYPE_NULLABLE_STRING;
+                let optionalScalar = isNullable(unionType) && isScalarTypeMatchSubject(unionType - NULLABLE_TYPE_BASE);
                 if unionType !== TYPE_READ_RESULT && unionType !== TYPE_FILE_READ_RESULT && !isOptionalFile(unionType) && !optionalScalar {
                     if !isAggregate(unionType) || mem[unionType] !== NODE_UNION_DECLARATION {
                         reject(&source, tokens[token].byteOffset, ERROR_TYPE);

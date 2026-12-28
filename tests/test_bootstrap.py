@@ -668,6 +668,71 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_type_match_accepts_scalars_and_narrows_nullable_booleans(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "scalar-type-match.schepf"
+            program = directory / "scalar-type-match"
+            source.write_text("""
+                let classify = function(present: Boolean, flag: Boolean): Integer32 {
+                    let value = if present then flag else null;
+                    return match getType(value) {
+                        Boolean then if value then 1 else 2,
+                        Null then 3,
+                    };
+                };
+                hold calls = 0;
+                let result = match getType(let snapshot = scope {
+                    calls = calls + 1;
+                    yield calls * 4;
+                }) {
+                    Integer32 { yield snapshot + 1; },
+                    otherwise "unreachable",
+                };
+                let flag: Byte = 255;
+                let asByte = match getType(flag) { Byte then flag, };
+                let onlyFallback = match getType(let text = "hi") { otherwise text.length, };
+                hold assigned: *Integer32;
+                match getType(let item = 8) { Integer32 { assigned = item + 1; }, };
+                let computed = compile match getType(let number = 6) { Integer32 then number + 1, };
+                let compileSize = compile match getType(let text = "한") { String then text.length, };
+                let compileNull = compile match getType(let nothing = null) { Null then nothing, };
+                let compileFlag = compile match getType(let flag = false) { Boolean then !flag, };
+                printLine(classify(true, true)) handle quit 9;
+                printLine(classify(true, false)) handle quit 9;
+                printLine(classify(false, true)) handle quit 9;
+                printLine(result) handle quit 9;
+                printLine(calls) handle quit 9;
+                printLine(asByte) handle quit 9;
+                printLine(onlyFallback) handle quit 9;
+                printLine(assigned) handle quit 9;
+                printLine(computed) handle quit 9;
+                printLine(compileSize) handle quit 9;
+                printLine(compileNull) handle quit 9;
+                printLine(compileFlag) handle quit 9;
+            """)
+            built = subprocess.run([compiler, "-o", program, source], capture_output=True, timeout=30)
+            self.assertEqual((built.returncode, built.stdout), (0, b""), built.stderr)
+            self.assertEqual(built.stderr.count(b"warning: unreachable match branch"), 1)
+            self.assertEqual(self.run_checked(program), b"1\n2\n3\n5\n1\n255\n2\n9\n7\n1\nnull\ntrue\n")
+
+            for invalid, diagnostic in (
+                (b"match getType(let x = 0) {};", b"missing match branch"),
+                (b"match getType(let x = 0) { String then, otherwise, };", b"type mismatch"),
+                (b"let x = compile match getType(let y = null) { Null then, Null then, };", b"type mismatch"),
+                (b"let x = compile match getType(let y = false) {};", b"missing match branch"),
+                (b"let f = function(present: Boolean): Null { let flag = if present then false else null; "
+                 b"return match getType(flag) { Boolean then, }; };", b"missing match branch"),
+                (b"let f = function(present: Boolean): Null { let flag = if present then false else null; "
+                 b"return match getType(flag) { Boolean then, Boolean then, Null then, }; };", b"type mismatch"),
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(diagnostic, result.stderr)
+
     def test_core1_integer_match_snapshots_subject_and_skips_shadowed_arms(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

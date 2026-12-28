@@ -1835,6 +1835,13 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현 요청](codex-turns.md#turn-baze-core1-34-scalar-type-match)에 따라
+  [승인된 `getType` 타입 분기](syntax.md#gettype으로-타입-분기)를
+  `Integer32`·`Byte`·`Boolean`·`String`·`Null`의 단일 타입에 적용했다. 런타임에서는
+  `Boolean | Null`도 각 구성 타입으로 분기한다. 분기에서 쓰는 값은 검사 대상의
+  한 번 평가 결과이며, 단일 타입 앞 분기가 가린 `otherwise`는 결과에 합류하지 않는다.
+  널 가능 합집합의 컴파일 시점 타입 분기는 이 구현 범위가 아니다.
+
 - [후속 구현 요청](codex-turns.md#turn-baze-core1-33-nullable-match)에 따라
   [값 분기의 순서·완전성 규칙](syntax.md#확정)을 `Null`과 런타임의 널 가능
   `Boolean`·`Byte`·`Integer32`·`String`에 적용했다. 널 분기는 `false`, 0,
