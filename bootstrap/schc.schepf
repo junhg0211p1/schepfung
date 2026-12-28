@@ -105,6 +105,7 @@ let TYPE_LINE_READ_RESULT = compile 357;
 let TYPE_LINE_UTF8_RESULT = compile 358;
 let TYPE_NULLABLE_LINE_READ_RESULT = compile 359;
 let TYPE_NULLABLE_LINE_UTF8_RESULT = compile 360;
+let TYPE_NULLABLE_LINE_RESULT = compile 361;
 
 let STANDARD_INPUT = compile 0;
 let STANDARD_OUTPUT = compile 1;
@@ -786,17 +787,26 @@ let expectGrowItem = function(source: &GrowBuffer<Integer32>, parser: &*ParserSt
 };
 
 let isLineResult = function(code: Integer32): Boolean {
-    return code >= TYPE_LINE_RESULT && code <= TYPE_NULLABLE_LINE_UTF8_RESULT;
+    return code >= TYPE_LINE_RESULT && code <= TYPE_NULLABLE_LINE_RESULT;
 };
 
 let isNullableLineResult = function(code: Integer32): Boolean {
-    return code == TYPE_NULLABLE_LINE_READ_RESULT || code == TYPE_NULLABLE_LINE_UTF8_RESULT;
+    return code >= TYPE_NULLABLE_LINE_READ_RESULT && code <= TYPE_NULLABLE_LINE_RESULT;
 };
 
 let nullableLineResult = function(code: Integer32): Integer32 {
+    if code == TYPE_LINE_RESULT { return TYPE_NULLABLE_LINE_RESULT; };
     if code == TYPE_LINE_READ_RESULT { return TYPE_NULLABLE_LINE_READ_RESULT; };
     if code == TYPE_LINE_UTF8_RESULT { return TYPE_NULLABLE_LINE_UTF8_RESULT; };
     return code;
+};
+
+let lineCanReadFail = function(code: Integer32): Boolean {
+    return code !== TYPE_LINE_UTF8_RESULT && code !== TYPE_NULLABLE_LINE_UTF8_RESULT;
+};
+
+let lineCanDecodeFail = function(code: Integer32): Boolean {
+    return code !== TYPE_LINE_READ_RESULT && code !== TYPE_NULLABLE_LINE_READ_RESULT;
 };
 
 let lineDefect = function(source: &GrowBuffer<Integer32>, name: Token): Integer32 {
@@ -807,9 +817,33 @@ let lineDefect = function(source: &GrowBuffer<Integer32>, name: Token): Integer3
     return 0;
 };
 
+let expectLineDefects = function(source: &GrowBuffer<Integer32>, parser: &*ParserState,
+        tokens: &GrowBuffer<Token>, nullable: Boolean): Integer32 {
+    let first = lineDefect(&source, tokens[(*parser).tokenIndex]);
+    if first == 0 { reject(&source, tokens[(*parser).tokenIndex].byteOffset, ERROR_TYPE); };
+    advance(parser);
+    if current(parser, &tokens) == b',' {
+        let second = lineDefect(&source, tokens[(*parser).tokenIndex + 1]);
+        if second > 0 {
+            advance(parser);
+            if second == first { reject(&source, tokens[(*parser).tokenIndex].byteOffset, ERROR_TYPE); };
+            advance(parser);
+            return if nullable nullableLineResult(TYPE_LINE_RESULT) else TYPE_LINE_RESULT;
+        };
+    };
+    return if nullable nullableLineResult(first) else first;
+};
+
 let expectType = function(source: &GrowBuffer<Integer32>, parser: &*ParserState,
         tokens: &GrowBuffer<Token>, bufferFlag: Boolean): Integer32 {
     if accept(parser, &tokens, b'(') > 0 {
+        if accept(parser, &tokens, TOKEN_STRING) > 0 {
+            expect(&source, parser, &tokens, b'|');
+            expect(&source, parser, &tokens, TOKEN_NULL_TYPE);
+            expect(&source, parser, &tokens, b')');
+            expect(&source, parser, &tokens, b'!');
+            return expectLineDefects(&source, parser, &tokens, true);
+        };
         expect(&source, parser, &tokens, TOKEN_INTEGER32);
         expect(&source, parser, &tokens, b'|');
         expect(&source, parser, &tokens, TOKEN_NULL_TYPE);
@@ -849,20 +883,11 @@ let expectType = function(source: &GrowBuffer<Integer32>, parser: &*ParserState,
     let kind = current(parser, &tokens);
     if kind == TOKEN_STRING {
         advance(parser);
-        if accept(parser, &tokens, b'!') == 0 { return TOKEN_STRING; };
-        let first = lineDefect(&source, tokens[(*parser).tokenIndex]);
-        if first == 0 { reject(&source, tokens[(*parser).tokenIndex].byteOffset, ERROR_TYPE); };
-        advance(parser);
-        if current(parser, &tokens) == b',' {
-            let second = lineDefect(&source, tokens[(*parser).tokenIndex + 1]);
-            if second > 0 {
-                advance(parser);
-                if second == first { reject(&source, tokens[(*parser).tokenIndex].byteOffset, ERROR_TYPE); };
-                advance(parser);
-                return TYPE_LINE_RESULT;
-            };
-        };
-        return first;
+        let nullable = accept(parser, &tokens, b'|') > 0;
+        if nullable { expect(&source, parser, &tokens, TOKEN_NULL_TYPE); };
+        if !nullable && accept(parser, &tokens, b'!') == 0 { return TOKEN_STRING; };
+        if nullable { expect(&source, parser, &tokens, b'!'); };
+        return expectLineDefects(&source, parser, &tokens, nullable);
     };
     if kind == TOKEN_NULL_TYPE || kind == TOKEN_INTEGER32 {
         advance(parser);
@@ -2708,17 +2733,34 @@ let joinResultType = function(source: &GrowBuffer<Integer32>, left: Integer32, r
 let emitLineResult = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
         codegen: &*CodegenState, value: EmittedValue, expected: Integer32, offset: Integer32): EmittedValue {
     if !isLineResult(expected) { return value; };
-    if value.typeCode == TOKEN_STRING {
+    if isNullableLineResult(expected) && value.typeCode == TOKEN_NULL {
+        let packed = startInstruction(&mem, &output, codegen);
+        appendBytes(&output, b"freeze { ptr, i32, i32, i64 } zeroinitializer\n");
+        return emitted(expected, packed);
+    };
+    let optionalString = value.typeCode == NULLABLE_TYPE_BASE + TOKEN_STRING;
+    if value.typeCode == TOKEN_STRING || (optionalString && isNullableLineResult(expected)) {
+        hold text: *Integer32 = value.registerId;
+        if optionalString {
+            let present = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 0);
+            let payload = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 1);
+            text = startInstruction(&mem, &output, codegen);
+            appendBytes(&output, b"select i1 ");
+            emitRegister(&output, present);
+            appendBytes(&output, b", ptr ");
+            emitRegister(&output, payload);
+            appendBytes(&output, b", ptr null\n");
+        };
         let packed = startInstruction(&mem, &output, codegen);
         appendBytes(&output, b"insertvalue { ptr, i32, i32, i64 } zeroinitializer, ptr ");
-        emitRegister(&output, value.registerId);
+        emitRegister(&output, text);
         appendBytes(&output, b", 0\n");
         return emitted(expected, packed);
     };
-    if expected == nullableLineResult(value.typeCode) && isNullableLineResult(expected) {
-        return emitted(expected, value.registerId);
-    };
-    if value.typeCode == expected || (expected == TYPE_LINE_RESULT && isLineResult(value.typeCode) && !isNullableLineResult(value.typeCode)) {
+    if isLineResult(value.typeCode)
+            && (!isNullableLineResult(value.typeCode) || isNullableLineResult(expected))
+            && (!lineCanReadFail(value.typeCode) || lineCanReadFail(expected))
+            && (!lineCanDecodeFail(value.typeCode) || lineCanDecodeFail(expected)) {
         return emitted(expected, value.registerId);
     };
     reject(&source, offset, ERROR_TYPE);
@@ -2737,12 +2779,12 @@ let addResult = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &
     hold region: *FlowState = flows[ownerSlot];
     let numeric = emitNumberResult(&source, &mem, &output, codegen, value, region.expected, offset);
     hold result: *EmittedValue = numeric;
-    if isLineResult(region.expected) && numeric.typeCode == TOKEN_NULL {
+    if numeric.typeCode == TOKEN_NULL && (region.expected == TYPE_LINE_READ_RESULT
+            || region.expected == TYPE_LINE_UTF8_RESULT) && mem[owner] == NODE_HANDLE_BLOCK {
         region.typeCode = nullableLineResult(region.expected);
         if !isNullableLineResult(region.typeCode) { reject(&source, offset, ERROR_TYPE); };
-        let packed = startInstruction(&mem, &output, codegen);
-        appendBytes(&output, b"freeze { ptr, i32, i32, i64 } zeroinitializer\n");
-        result = emitted(region.expected, packed);
+        let packed = emitLineResult(&source, &mem, &output, codegen, numeric, region.typeCode, offset);
+        result = emitted(region.expected, packed.registerId);
     } else {
         result = emitLineResult(&source, &mem, &output, codegen, numeric, region.expected, offset);
     };
@@ -4135,16 +4177,15 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                     if causeName > 0 || !(noType || readType || utf8Type) {
                         reject(&source, tokens[token].byteOffset, ERROR_TYPE);
                     };
-                    let handlesRead = (noType || readType) && value.typeCode !== TYPE_LINE_UTF8_RESULT
-                        && value.typeCode !== TYPE_NULLABLE_LINE_UTF8_RESULT;
-                    let handlesUTF8 = (noType || utf8Type) && value.typeCode !== TYPE_LINE_READ_RESULT
-                        && value.typeCode !== TYPE_NULLABLE_LINE_READ_RESULT;
+                    let canReadFail = lineCanReadFail(value.typeCode);
+                    let canDecodeFail = lineCanDecodeFail(value.typeCode);
+                    let handlesRead = (noType || readType) && canReadFail;
+                    let handlesUTF8 = (noType || utf8Type) && canDecodeFail;
                     if !handlesRead && !handlesUTF8 { return value; };
                     hold resultType: *Integer32 = TOKEN_STRING;
-                    if value.typeCode == TYPE_LINE_RESULT {
-                        if !handlesRead { resultType = TYPE_LINE_READ_RESULT; };
-                        if !handlesUTF8 { resultType = TYPE_LINE_UTF8_RESULT; };
-                    };
+                    if canReadFail && !handlesRead { resultType = TYPE_LINE_READ_RESULT; };
+                    if canDecodeFail && !handlesUTF8 { resultType = TYPE_LINE_UTF8_RESULT; };
+                    if isNullableLineResult(value.typeCode) { resultType = nullableLineResult(resultType); };
                     let tag = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 1);
                     let failureLabel = freshId(codegen);
                     let successLabel = freshId(codegen);
@@ -4171,7 +4212,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                         success = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 0);
                     };
                     hold successType: *Integer32 = resultType;
-                    if isNullableLineResult(value.typeCode) {
+                    if resultType == TOKEN_STRING && isNullableLineResult(value.typeCode) {
                         let present = startInstruction(&mem, &output, codegen);
                         appendBytes(&output, b"icmp ne ptr ");
                         emitRegister(&output, success);

@@ -554,6 +554,46 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, b"first-read;second-null;", b""))
 
+    def test_core1_nullable_input_line_result_crosses_function_boundaries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "nullable-line-contract.schepf"
+            program = directory / "nullable-line-contract"
+            source.write_text("""
+                let read = function(): (String | Null) ! ReadError {
+                    return inputLine() handle (_: InvalidUTF8Error);
+                };
+                let recover = function(line: String | Null ! InvalidUTF8Error, ReadError,
+                        fallback: String): String {
+                    let filtered = line handle (_: InvalidUTF8Error) "utf8;";
+                    return (filtered handle (_: ReadError) "read;") ?? fallback;
+                };
+                let line: (String | Null) ! ReadError = read();
+                print(recover(line, "null;")) handle quit 9;
+                print(recover(null, "constant;")) handle quit 9;
+                print(recover(inputLine() handle, "handled;")) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"line\n"), b"line\nconstant;")
+            self.assertEqual(self.run_checked(program, input=b"\xff\n\xff\n"),
+                             b"null;constant;handled;")
+            with (directory / "write-only").open("wb") as stream:
+                result = subprocess.run([program], stdin=stream, capture_output=True, timeout=30)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b"read;constant;handled;", b""))
+
+            for invalid in (
+                b"let read = function(): String ! ReadError "
+                b"{ return inputLine() handle (_: InvalidUTF8Error); };",
+                b"let line: (String | Null) ! ReadError = inputLine();",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
