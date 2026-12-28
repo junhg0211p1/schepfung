@@ -2836,6 +2836,20 @@ let emitNullableString = function(source: &GrowBuffer<Integer32>, mem: &Buffer, 
     return emitted(TYPE_NULLABLE_STRING, packed);
 };
 
+let emitStringPointer = function(mem: &Buffer, output: &GrowBuffer<Integer32>, codegen: &*CodegenState,
+        value: EmittedValue): Integer32 {
+    if value.typeCode == TOKEN_STRING { return value.registerId; };
+    let present = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 0);
+    let payload = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 1);
+    let text = startInstruction(&mem, &output, codegen);
+    appendBytes(&output, b"select i1 ");
+    emitRegister(&output, present);
+    appendBytes(&output, b", ptr ");
+    emitRegister(&output, payload);
+    appendBytes(&output, b", ptr null\n");
+    return text;
+};
+
 let emitStringResult = function(source: &GrowBuffer<Integer32>, mem: &Buffer, output: &GrowBuffer<Integer32>,
         codegen: &*CodegenState, value: EmittedValue, expected: Integer32, offset: Integer32): EmittedValue {
     if expected == TYPE_NULLABLE_STRING {
@@ -2849,17 +2863,7 @@ let emitStringResult = function(source: &GrowBuffer<Integer32>, mem: &Buffer, ou
     };
     let optionalString = value.typeCode == TYPE_NULLABLE_STRING;
     if value.typeCode == TOKEN_STRING || (optionalString && isNullableLineResult(expected)) {
-        hold text: *Integer32 = value.registerId;
-        if optionalString {
-            let present = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 0);
-            let payload = extractCell(&mem, &output, codegen, value.typeCode, value.registerId, 1);
-            text = startInstruction(&mem, &output, codegen);
-            appendBytes(&output, b"select i1 ");
-            emitRegister(&output, present);
-            appendBytes(&output, b", ptr ");
-            emitRegister(&output, payload);
-            appendBytes(&output, b", ptr null\n");
-        };
+        let text = emitStringPointer(&mem, &output, codegen, value);
         let packed = startInstruction(&mem, &output, codegen);
         appendBytes(&output, b"insertvalue { ptr, i32, i32, i64 } zeroinitializer, ptr ");
         emitRegister(&output, text);
@@ -3404,6 +3408,10 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         let equality = operator == TOKEN_EQUAL || operator == TOKEN_NOT_EQUAL;
         if equality && left.typeCode == TOKEN_NULL && right.typeCode == TOKEN_NULL {
             return evalBoolean(operator == TOKEN_EQUAL);
+        };
+        if equality && left.typeCode == TOKEN_STRING && right.typeCode == TOKEN_STRING {
+            let equal = sameStringLiteral(&source, &tokens, left.data, right.data);
+            return evalBoolean(if operator == TOKEN_EQUAL equal else !equal);
         };
         let booleanEquality = equality && left.typeCode == TOKEN_BOOLEAN && right.typeCode == TOKEN_BOOLEAN;
         if !booleanEquality && (left.typeCode !== TOKEN_INTEGER32 || right.typeCode !== TOKEN_INTEGER32) {
@@ -5531,6 +5539,30 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 return emitted(TOKEN_BOOLEAN, result);
             };
         };
+        let leftString = left.typeCode == TOKEN_STRING || left.typeCode == TYPE_NULLABLE_STRING;
+        let rightString = right.typeCode == TOKEN_STRING || right.typeCode == TYPE_NULLABLE_STRING;
+        if equality && leftString && rightString {
+            let firstText = emitStringPointer(&mem, &output, codegen, left);
+            let secondText = emitStringPointer(&mem, &output, codegen, right);
+            let equal = startInstruction(&mem, &output, codegen);
+            appendBytes(&output, b"call i1 @sch.string.equal(ptr ");
+            emitRegister(&output, firstText);
+            appendBytes(&output, b", ptr ");
+            emitRegister(&output, secondText);
+            appendBytes(&output, b")\n");
+            hold comparison: *Integer32 = equal;
+            if kind == TOKEN_NOT_EQUAL {
+                comparison = startInstruction(&mem, &output, codegen);
+                appendBytes(&output, b"xor i1 ");
+                emitRegister(&output, equal);
+                appendBytes(&output, b", true\n");
+            };
+            let widened = startInstruction(&mem, &output, codegen);
+            appendBytes(&output, b"zext i1 ");
+            emitRegister(&output, comparison);
+            appendBytes(&output, b" to i32\n");
+            return emitted(TOKEN_BOOLEAN, widened);
+        };
         let operandType = if equality && left.typeCode == TOKEN_BOOLEAN TOKEN_BOOLEAN else TOKEN_INTEGER32;
         requireType(&source, left, operandType, tokens[mem[first + NODE_TOKEN]].byteOffset);
         requireType(&source, right, operandType, tokens[mem[second + NODE_TOKEN]].byteOffset);
@@ -6093,14 +6125,17 @@ let emitFunction = function(mem: &Buffer,
 let emitRuntime = function(output: &GrowBuffer<Integer32>): Integer32 {
     // String cells contain a scalar count followed by validated UTF-8 bytes.
     appendBytes(&output, b"define internal i1 @sch.string.equal(ptr %left, ptr %right) {\n");
-    appendBytes(&output, b"entry:\n");
-    appendBytes(&output, b"  %left_count = load i32, ptr %left\n");
+    appendBytes(&output, b"entry:\n  %same_pointer = icmp eq ptr %left, %right\n");
+    appendBytes(&output, b"  br i1 %same_pointer, label %equal, label %check_null\n");
+    appendBytes(&output, b"check_null:\n  %left_null = icmp eq ptr %left, null\n  %right_null = icmp eq ptr %right, null\n");
+    appendBytes(&output, b"  %has_null = or i1 %left_null, %right_null\n  br i1 %has_null, label %different, label %count\n");
+    appendBytes(&output, b"count:\n  %left_count = load i32, ptr %left\n");
     appendBytes(&output, b"  %right_count = load i32, ptr %right\n");
     appendBytes(&output, b"  %same_count = icmp eq i32 %left_count, %right_count\n");
     appendBytes(&output, b"  br i1 %same_count, label %scalar, label %different\n");
     appendBytes(&output, b"scalar:\n");
-    appendBytes(&output, b"  %remaining = phi i32 [ %left_count, %entry ], [ %next_count, %advance ]\n");
-    appendBytes(&output, b"  %offset = phi i64 [ 1, %entry ], [ %next_offset, %advance ]\n");
+    appendBytes(&output, b"  %remaining = phi i32 [ %left_count, %count ], [ %next_count, %advance ]\n");
+    appendBytes(&output, b"  %offset = phi i64 [ 1, %count ], [ %next_offset, %advance ]\n");
     appendBytes(&output, b"  %done = icmp eq i32 %remaining, 0\n");
     appendBytes(&output, b"  br i1 %done, label %equal, label %head\n");
     appendBytes(&output, b"head:\n");
