@@ -1016,6 +1016,51 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_integer_literal_radices_and_separators(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "integer-literals.schepf"
+            program = directory / "integer-literals"
+            source.write_text("""
+                let _0x1 = 0128;
+                let _1 = 0__1;
+                let minimum = compile -0x_8000_0000;
+                let maximum: Integer32 = 0x7fFF_FfFF;
+                let octet: Byte | Null = compile 0x__FF;
+                let cells = buffer(0b_10);
+                cells[_1] = 1__0;
+                printLine(_0x1-0b_1000_0000) handle quit 9;
+                printLine(minimum) handle quit 9;
+                printLine(maximum) handle quit 9;
+                printLine(octet ?? 0) handle quit 9;
+                printLine(cells[0x1]) handle quit 9;
+                let chosen = compile match -0b1010 { -0xA then 1__0, otherwise 0, };
+                printLine(chosen) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program), b"0\n-2147483648\n2147483647\n255\n10\n10\n")
+
+            for spelling in (b"0b", b"0x_", b"0b102", b"0x1G", b"0x1_", b"1_"):
+                with self.subTest(spelling=spelling):
+                    result = subprocess.run([compiler], input=b"let x = " + spelling + b";",
+                                            capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
+            for invalid, diagnostic in (
+                (b"let x = 0x8000_0000;", b"out of range"),
+                (b"let x = compile -0x8000_0001;", b"out of range"),
+                (b"let x = compile 0b10000000000000000000000000000000;", b"out of range"),
+                (b"let x: Byte = 0b1_0000_0000;", b"outside the Byte range"),
+                (b"let x: Byte | Null = compile -0x1;", b"outside the Byte range"),
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(diagnostic, result.stderr)
+
     def test_core1_boolean_and_byte_match_are_exhaustive(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

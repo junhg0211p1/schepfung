@@ -3,7 +3,7 @@
 // Lexer kinds. Primitive type codes reuse their keyword kinds.
 let TOKEN_END = compile 256;
 let TOKEN_IDENTIFIER = compile 257;
-let TOKEN_DECIMAL = compile 258;
+let TOKEN_INTEGER_LITERAL = compile 258;
 let TOKEN_LET = compile 259;
 let TOKEN_FUNCTION = compile 260;
 let TOKEN_RETURN = compile 261;
@@ -259,11 +259,10 @@ let MAX_SOURCE_LENGTH = compile 2147483643;
 let MAX_NESTING_DEPTH = compile 128;
 let BINDING_TABLE_CAPACITY = compile 8193;
 let MAX_BUFFER_CELLS = compile 1048576;
-let NEGATIVE_INT32_DIVIDED_BY_TEN = compile -214748364;
-let INT32_POSITIVE_LAST_DIGIT = compile 7;
-let INT32_NEGATIVE_LAST_DIGIT = compile 8;
+let INT32_MIN = compile -2147483648;
 let INT32_MAX = compile 2147483647;
 let GROW_BUFFER_MIN_CAPACITY = compile 8;
+let BINARY_RADIX = compile 2;
 let DECIMAL_RADIX = compile 10;
 let HEXADECIMAL_RADIX = compile 16;
 let HEX_FIRST_LETTER_VALUE = compile 10;
@@ -450,7 +449,7 @@ let rejectExpected = function(source: &GrowBuffer<Integer32>, offset: Integer32,
     } else {
         hold description: *Bytes = b"a different token";
         if kind == TOKEN_IDENTIFIER { description = b"an identifier"; };
-        if kind == TOKEN_DECIMAL { description = b"an integer literal"; };
+        if kind == TOKEN_INTEGER_LITERAL { description = b"an integer literal"; };
         if kind == TOKEN_ELSE { description = b"'else'"; };
         if kind == TOKEN_GET_TYPE { description = b"'getType'"; };
         if kind == TOKEN_BUFFER_TYPE { description = b"'Buffer'"; };
@@ -707,6 +706,28 @@ let scanStringLiteral = function(source: &GrowBuffer<Integer32>, start: Integer3
     return offset + 1;
 };
 
+let integerRadix = function(first: Integer32, second: Integer32): Integer32 {
+    if first == b'0' && second == b'b' { return BINARY_RADIX; };
+    if first == b'0' && second == b'x' { return HEXADECIMAL_RADIX; };
+    return DECIMAL_RADIX;
+};
+
+let scanIntegerLiteral = function(source: &GrowBuffer<Integer32>, start: Integer32): Integer32 {
+    let radix = integerRadix(byteAt(&source, start), byteAt(&source, start + 1));
+    let digitsStart = if radix == DECIMAL_RADIX start else start + 2;
+    hold offset: *Integer32 = digitsStart;
+    while true {
+        let byte = byteAt(&source, offset);
+        let digit = hexDigit(byte);
+        if byte !== b'_' && (digit < 0 || digit >= radix) { break; };
+        offset = offset + 1;
+    };
+    if offset == digitsStart || byteAt(&source, offset - 1) == b'_' || isDigit(byteAt(&source, offset)) {
+        reject(&source, start, ERROR_LEXER);
+    };
+    return offset;
+};
+
 let tokenize = function(source: &GrowBuffer<Integer32>,
         tokens: &GrowBuffer<Token>): Integer32 {
     hold offset: *Integer32 = 0;
@@ -747,8 +768,8 @@ let tokenize = function(source: &GrowBuffer<Integer32>,
                 kind = TOKEN_BYTE_LITERAL;
             };
         } else if isDigit(byte) {
-            while isDigit(byteAt(&source, offset)) { offset = offset + 1; };
-            kind = TOKEN_DECIMAL;
+            offset = scanIntegerLiteral(&source, start);
+            kind = TOKEN_INTEGER_LITERAL;
         } else if isNameStart(byte) {
             offset = offset + 1;
             while isNameStart(byteAt(&source, offset)) || isDigit(byteAt(&source, offset)) {
@@ -1188,7 +1209,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             } else {
                 let nameFlag = (kind == TOKEN_IDENTIFIER) || (TOKEN_PRINT <= kind && kind <= TOKEN_WRITE_BYTE)
                     || kind == TOKEN_PRINT_LINE || kind == TOKEN_INPUT_LINE || (kind == TOKEN_WRITE_ERROR_BYTE) || (kind == TOKEN_COPY_BYTES) || (TOKEN_GROW_BUFFER <= kind && kind <= TOKEN_APPEND_BYTES);
-                if !(nameFlag || (kind == TOKEN_DECIMAL) || (kind == TOKEN_TRUE) || (kind == TOKEN_FALSE)
+                if !(nameFlag || (kind == TOKEN_INTEGER_LITERAL) || (kind == TOKEN_TRUE) || (kind == TOKEN_FALSE)
                         || (kind == TOKEN_BYTE_LITERAL) || isTextLiteral(kind) || kind == TOKEN_NULL || builtinTypeName(kind) > 0) {
                     reject(&source, tokens[token].byteOffset, ERROR_SYNTAX);
                 };
@@ -1475,7 +1496,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
                 typeName = advance(parser);
             } else if !typeMatch {
                 negative = accept(parser, &tokens, b'-');
-                typeName = expect(&source, parser, &tokens, TOKEN_DECIMAL);
+                typeName = expect(&source, parser, &tokens, TOKEN_INTEGER_LITERAL);
             } else if armKind == TOKEN_INTEGER32 || armKind == TOKEN_BYTE || armKind == TOKEN_BOOLEAN || armKind == TOKEN_STRING
                     || armKind == TOKEN_NULL_TYPE || armKind == TOKEN_READ_ERROR {
                 typeName = advance(parser);
@@ -1863,17 +1884,21 @@ let integerLiteral = function(source: &GrowBuffer<Integer32>,
         tokens: &GrowBuffer<Token>, token: Integer32, negativeFlag: Boolean): Integer32 {
     let start = tokens[token].byteOffset;
     let end = start + tokens[token].byteLength;
-    hold position: *Integer32 = start;
+    let radix = integerRadix(byteAt(&source, start), byteAt(&source, start + 1));
+    hold position: *Integer32 = if radix == DECIMAL_RADIX start else start + 2;
+    let limit = if negativeFlag INT32_MIN else 0 - INT32_MAX;
+    let cutoff = limit / radix;
+    let last = 0 - limit % radix;
     hold result: *Integer32 = 0;
-    hold last: *Integer32 = INT32_POSITIVE_LAST_DIGIT;
-    if negativeFlag { last = INT32_NEGATIVE_LAST_DIGIT; };
     while position < end {
-        let digit = byteAt(&source, position) - b'0';
-        if result < NEGATIVE_INT32_DIVIDED_BY_TEN || ((result == NEGATIVE_INT32_DIVIDED_BY_TEN) && digit > last) {
+        let byte = byteAt(&source, position);
+        position = position + 1;
+        if byte == b'_' { continue; };
+        let digit = hexDigit(byte);
+        if result < cutoff || (result == cutoff && digit > last) {
             reject(&source, start, ERROR_VALUE_RANGE);
         };
-        result = result * DECIMAL_RADIX - digit;
-        position = position + 1;
+        result = result * radix - digit;
     };
     if negativeFlag { return result; };
     return 0 - result;
@@ -1914,7 +1939,7 @@ let scalarMatchLabel = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         if kind == TOKEN_FALSE { return MatchLabel { typeCode: TOKEN_BOOLEAN, data: 0 }; };
         reject(&source, tokens[name].byteOffset, ERROR_TYPE);
     };
-    if kind !== TOKEN_DECIMAL { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
+    if kind !== TOKEN_INTEGER_LITERAL { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
     let value = integerLiteral(&source, &tokens, name, mem[arm + NODE_THIRD] > 0);
     if base == TOKEN_BYTE && (value < 0 || value > 255) {
         reject(&source, tokens[name].byteOffset, ERROR_BYTE_RANGE);
@@ -2441,7 +2466,7 @@ let bufferCapacity = function(mem: &Buffer,
         if constant.constantType !== TOKEN_INTEGER32 { reject(&source, offset, ERROR_TYPE); };
         size = constant.constantData;
     } else {
-        if tokens[name].kind !== TOKEN_DECIMAL { reject(&source, offset, ERROR_TYPE); };
+        if tokens[name].kind !== TOKEN_INTEGER_LITERAL { reject(&source, offset, ERROR_TYPE); };
         size = integerLiteral(&source, &tokens, name, false);
     };
     if size <= 0 || size > MAX_BUFFER_CELLS { reject(&source, offset, ERROR_VALUE_RANGE); };
@@ -3704,7 +3729,7 @@ let setEvalOuterLoop = function(flows: &GrowBuffer<FlowState>, slot: Integer32, 
     return previous;
 };
 
-let decimalValue = function(source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
+let evaluatedIntegerLiteral = function(source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
         token: Integer32, negative: Boolean, expected: Integer32): EvaluatedValue {
     let value = integerLiteral(&source, &tokens, token, negative);
     if expected == TOKEN_BYTE || expected == NULLABLE_TYPE_BASE + TOKEN_BYTE {
@@ -3770,7 +3795,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         if atom == TOKEN_BYTE_LITERAL { return evaluated(TOKEN_INTEGER32, literalByte(&source, offset + 2)); };
         if isTextLiteral(atom) { return evaluated(textLiteralType(atom), token); };
         if atom == TOKEN_NULL { return evaluated(TOKEN_NULL, 0); };
-        if atom == TOKEN_DECIMAL { return decimalValue(&source, &tokens, token, false, expected); };
+        if atom == TOKEN_INTEGER_LITERAL { return evaluatedIntegerLiteral(&source, &tokens, token, false, expected); };
         if atom == TOKEN_TRUE || atom == TOKEN_FALSE { return evalBoolean(atom == TOKEN_TRUE); };
         let local = evalFind(&source, &tokens, &heap, (*codegen).evalHead, token);
         if local > 0 { return evalRead(&source, &tokens, &heap, local, token); };
@@ -3819,8 +3844,8 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
             };
             reject(&source, offset, ERROR_TYPE);
         };
-        if operator == b'-' && mem[first] == NODE_ATOM && tokens[operandToken].kind == TOKEN_DECIMAL {
-            return decimalValue(&source, &tokens, operandToken, true, expected);
+        if operator == b'-' && mem[first] == NODE_ATOM && tokens[operandToken].kind == TOKEN_INTEGER_LITERAL {
+            return evaluatedIntegerLiteral(&source, &tokens, operandToken, true, expected);
         };
         let value = evaluate(&mem, &source, codegen, &syntax, &tokens, &bindings, &flows, &heap,
             first, EVAL_VALUE, depth + 1, 0);
@@ -4438,12 +4463,12 @@ let literalOperand = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
     if mem[node] == NODE_PREFIX && kind == b'-' {
         let operand = mem[node + NODE_FIRST];
         let name = mem[operand + NODE_TOKEN];
-        if mem[operand] == NODE_ATOM && tokens[name].kind == TOKEN_DECIMAL {
+        if mem[operand] == NODE_ATOM && tokens[name].kind == TOKEN_INTEGER_LITERAL {
             return evaluated(TOKEN_INTEGER32, integerLiteral(&source, &tokens, name, true));
         };
     };
     if mem[node] !== NODE_ATOM { return evaluated(0, 0); };
-    if kind == TOKEN_DECIMAL { return evaluated(TOKEN_INTEGER32, integerLiteral(&source, &tokens, token, false)); };
+    if kind == TOKEN_INTEGER_LITERAL { return evaluated(TOKEN_INTEGER32, integerLiteral(&source, &tokens, token, false)); };
     if kind == TOKEN_TRUE || kind == TOKEN_FALSE { return evalBoolean(kind == TOKEN_TRUE); };
     if kind == TOKEN_NULL { return evaluated(TOKEN_NULL, 0); };
     if kind == TOKEN_STRING_LITERAL { return evaluated(TOKEN_STRING, token); };
@@ -4513,7 +4538,7 @@ let comparisonAtomType = function(mem: &Buffer, source: &GrowBuffer<Integer32>, 
     let kind = tokens[name].kind;
     if kind == TOKEN_NULL { return TOKEN_NULL; };
     if kind == TOKEN_STRING_LITERAL { return TOKEN_STRING; };
-    if kind == TOKEN_DECIMAL || kind == TOKEN_BYTE_LITERAL { return TOKEN_INTEGER32; };
+    if kind == TOKEN_INTEGER_LITERAL || kind == TOKEN_BYTE_LITERAL { return TOKEN_INTEGER32; };
     if kind == TOKEN_TRUE || kind == TOKEN_FALSE { return TOKEN_BOOLEAN; };
     if kind == TOKEN_IDENTIFIER {
         let slot = findBinding(&mem, &source, codegen, &tokens, &bindings, name);
@@ -5058,8 +5083,8 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 return emitted(textLiteralType(kind), id);
             };
             if kind == TOKEN_NULL { return emitted(TOKEN_NULL, emitConstant(&mem, &output, codegen, 0)); };
-            if kind == TOKEN_DECIMAL {
-                let value = decimalValue(&source, &tokens, token, false, expected);
+            if kind == TOKEN_INTEGER_LITERAL {
+                let value = evaluatedIntegerLiteral(&source, &tokens, token, false, expected);
                 return emitted(value.typeCode, emitConstant(&mem, &output, codegen, value.data));
             };
             if (kind == TOKEN_TRUE) || (kind == TOKEN_FALSE) {
@@ -6204,7 +6229,7 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                 return emitted(code, emitLoad(&mem, &output, codegen, code, bindings[binding].registerId));
             };
             let innerToken = mem[first + NODE_TOKEN];
-            if (kind == b'-') && (mem[first] == NODE_ATOM) && (tokens[innerToken].kind == TOKEN_DECIMAL) {
+            if (kind == b'-') && (mem[first] == NODE_ATOM) && (tokens[innerToken].kind == TOKEN_INTEGER_LITERAL) {
                 return emitted(TOKEN_INTEGER32, emitConstant(&mem, &output, codegen, integerLiteral(&source, &tokens, innerToken, true)));
             };
             let value = emitNode(&mem, &source, &output, codegen, &syntax, &tokens, &bindings, &flows, &assignments, &evalHeap, first, EMIT_VALUE, depth + 1, 0);

@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현 위임](codex-turns.md#turn-opencode-core1-40-integer-literal-radices)에 따라
+  [확정된 세 진법과 자릿수 구분](types.md#정수-리터럴의-진법과-자릿수-구분)을
+  `Integer32`·`Byte` 문맥에 적용했다. 런타임 코드, 컴파일 시점 평가와 값 분기의 정수 라벨에서
+  동일한 리터럴 해석을 사용한다. 타입 접미사와 다른 수치 타입은 후속 범위다.
+
 - [후속 구현 위임](codex-turns.md#turn-opencode-core1-39-reachable-nullable-type-match)에 따라
   널 가능 스칼라 상수의 [타입 분기](syntax.md#gettype으로-타입-분기)에도 도달 가능성 분석을 적용했다.
   `let value: Byte | Null = compile 0;`을 타입 분기하면 `Byte` 분기만 결과 타입과 초기화에
