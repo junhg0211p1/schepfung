@@ -1099,6 +1099,45 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(self.run_checked(program, input=b"\xff\n"),
                              b"false\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n")
 
+    def test_core1_type_names_are_values_in_expressions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "type-names.schepf"
+            program = directory / "type-names"
+            source.write_text("""
+                let Readable = interface { let read: Method<Self> = method(): Integer32; };
+                let Counter = class @ Readable {
+                    public let read = method(): Integer32 { return 7; };
+                };
+                let Left = record { value: Integer32; };
+                let Right = record { value: Integer32; };
+                let Choice = Left | Right;
+                let left = Left { value: 1 };
+                let counter = Counter();
+                let name = String;
+                let input = inputLine() handle;
+                printLine(getType(input) == String) handle quit 9;
+                printLine(getType(input) == Null) handle quit 9;
+                printLine(name === String) handle quit 9;
+                printLine(getType(left) == Left && Left !== Right) handle quit 9;
+                printLine(getType(left) is Choice && Left !== Choice) handle quit 9;
+                printLine(getType(counter) is Readable && Counter !== Readable) handle quit 9;
+                printLine(compile (getType(42) === Integer32 && Integer32 !is Byte)) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"line\n"),
+                             b"true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\n")
+            self.assertEqual(self.run_checked(program, input=b"\xff\n"),
+                             b"false\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n")
+
+            for invalid in (b"String + 1;", b"String == 1;", b"let name = MissingType;"):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

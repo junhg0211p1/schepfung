@@ -634,6 +634,13 @@ let textLiteralType = function(kind: Integer32): Integer32 {
     return TOKEN_BYTES;
 };
 
+let builtinTypeName = function(kind: Integer32): Integer32 {
+    if kind == TOKEN_NULL_TYPE { return TOKEN_NULL; };
+    if kind == TOKEN_INTEGER32 || kind == TOKEN_BYTE || kind == TOKEN_BOOLEAN
+            || kind == TOKEN_STRING || kind == TOKEN_BYTES { return kind; };
+    return 0;
+};
+
 let isTextLiteral = function(kind: Integer32): Boolean {
     return kind == TOKEN_BYTES_LITERAL || kind == TOKEN_STRING_LITERAL;
 };
@@ -1146,7 +1153,7 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
                 let nameFlag = (kind == TOKEN_IDENTIFIER) || (TOKEN_PRINT <= kind && kind <= TOKEN_WRITE_BYTE)
                     || kind == TOKEN_PRINT_LINE || kind == TOKEN_INPUT_LINE || (kind == TOKEN_WRITE_ERROR_BYTE) || (kind == TOKEN_COPY_BYTES) || (TOKEN_GROW_BUFFER <= kind && kind <= TOKEN_APPEND_BYTES);
                 if !(nameFlag || (kind == TOKEN_DECIMAL) || (kind == TOKEN_TRUE) || (kind == TOKEN_FALSE)
-                        || (kind == TOKEN_BYTE_LITERAL) || isTextLiteral(kind) || kind == TOKEN_NULL) {
+                        || (kind == TOKEN_BYTE_LITERAL) || isTextLiteral(kind) || kind == TOKEN_NULL || builtinTypeName(kind) > 0) {
                     reject(&source, tokens[token].byteOffset, ERROR_SYNTAX);
                 };
                 advance(parser);
@@ -3392,14 +3399,21 @@ let evalBytesPosition = function(source: &GrowBuffer<Integer32>, tokens: &GrowBu
 
 // Interpret the same parsed nodes used by the runtime emitter. Non-local exits
 // travel with the value until the matching function, loop, or value scope.
+let findTypeName = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
+        codegen: &*CodegenState, tokens: &GrowBuffer<Token>, name: Integer32): Integer32 {
+    let limit = (*codegen).visibleDeclaration;
+    let contract = findInterface(&mem, &source, codegen, &tokens, name, limit);
+    if contract > 0 { return contract; };
+    return findRecord(&mem, &source, codegen, &tokens, name, limit);
+};
+
 let resolveTypeTestTarget = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         codegen: &*CodegenState, tokens: &GrowBuffer<Token>, expected: Integer32): Integer32 {
     if expected < NAMED_TYPE_BASE || isNullable(expected) { return expected; };
     let name = expected - NAMED_TYPE_BASE;
-    let limit = (*codegen).visibleDeclaration;
-    let contract = findInterface(&mem, &source, codegen, &tokens, name, limit);
-    if contract > 0 { return contract; };
-    return requireRecord(&mem, &source, codegen, &tokens, name, limit);
+    let target = findTypeName(&mem, &source, codegen, &tokens, name);
+    if target == 0 { rejectUnknownName(&source, tokens[name]); };
+    return target;
 };
 
 let actualTypeMatches = function(mem: &Buffer, syntax: &Buffer<SyntaxNode>,
@@ -3522,6 +3536,8 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
     };
     if kind == NODE_ATOM {
         let atom = tokens[token].kind;
+        let builtin = builtinTypeName(atom);
+        if builtin > 0 { return evaluated(TYPE_TYPE_VALUE, builtin); };
         if atom == TOKEN_BYTE_LITERAL { return evaluated(TOKEN_INTEGER32, literalByte(&source, offset + 2)); };
         if isTextLiteral(atom) { return evaluated(textLiteralType(atom), token); };
         if atom == TOKEN_NULL { return evaluated(TOKEN_NULL, 0); };
@@ -3540,7 +3556,11 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
         };
         let declaration = findTopLevelValue(&mem, &source, codegen, &tokens,
             (*codegen).visibleDeclaration, token);
-        if declaration == 0 { rejectUnknownName(&source, tokens[token]); };
+        if declaration == 0 {
+            let nominal = findTypeName(&mem, &source, codegen, &tokens, token);
+            if nominal > 0 { return evaluated(TYPE_TYPE_VALUE, nominal); };
+            rejectUnknownName(&source, tokens[token]);
+        };
         let initializer = mem[declaration + NODE_SECOND];
         if mem[declaration] !== TOKEN_LET || mem[initializer] !== TOKEN_COMPILE {
             reject(&source, offset, ERROR_RUNTIME_DEPENDENCY);
@@ -4550,6 +4570,8 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             return emitted(TOKEN_BOOLEAN, emitConstant(&mem, &output, codegen, if matches == !negated 1 else 0));
         };
         if (category == NODE_ATOM) {
+            let builtin = builtinTypeName(kind);
+            if builtin > 0 { return emitted(TYPE_TYPE_VALUE, emitConstant(&mem, &output, codegen, builtin)); };
             if (kind == TOKEN_BYTE_LITERAL) { return emitted(TOKEN_INTEGER32, emitConstant(&mem, &output, codegen, literalByte(&source, tokens[token].byteOffset + 2))); };
             if isTextLiteral(kind) {
                 let id = startInstruction(&mem, &output, codegen);
@@ -4572,6 +4594,10 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
             let binding = findBinding(&mem, &source, codegen, &tokens, &bindings, token);
             if binding == 0 {
                 let declaration = findTopLevelValue(&mem, &source, codegen, &tokens, (*codegen).visibleDeclaration, token);
+                if declaration == 0 {
+                    let nominal = findTypeName(&mem, &source, codegen, &tokens, token);
+                    if nominal > 0 { return emitted(TYPE_TYPE_VALUE, emitConstant(&mem, &output, codegen, nominal)); };
+                };
                 let initializer = mem[declaration + NODE_SECOND];
                 if mem[declaration] !== TOKEN_LET || mem[initializer] !== TOKEN_COMPILE {
                     rejectUnknownName(&source, tokens[token]);
