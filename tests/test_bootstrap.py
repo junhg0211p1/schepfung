@@ -753,6 +753,45 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_string_match_compares_decoded_content(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "string-match.schepf"
+            program = directory / "string-match"
+            source.write_text(r"""
+                let classify = function(line: String): Integer32 {
+                    return match line {
+                        "" then 0,
+                        "한\0😎\n" then 1,
+                        "\xED\x95\x9C\x00😎\n" then "shadowed",
+                        "한\0😏\n" then 2,
+                        otherwise 3,
+                    };
+                };
+                let line = inputLine() !! "fault";
+                printLine(classify(line)) handle quit 9;
+                printLine(compile match "한\x00" { "한\0" then 7, otherwise 8, }) handle quit 9;
+            """)
+            built = subprocess.run([compiler, "-o", program, source], capture_output=True, timeout=30)
+            self.assertEqual((built.returncode, built.stdout), (0, b""), built.stderr)
+            self.assertEqual(built.stderr.count(b"warning: unreachable match branch"), 1)
+            self.assertEqual(self.run_checked(program, input=b""), b"0\n7\n")
+            self.assertEqual(self.run_checked(program, input="한\0😎\n".encode()), b"1\n7\n")
+            self.assertEqual(self.run_checked(program, input="한\0😏\n".encode()), b"2\n7\n")
+            self.assertEqual(self.run_checked(program, input="한\0a\n".encode()), b"3\n7\n")
+
+            for invalid in (
+                b'match "x" { "x" then, };',
+                b'match "x" { 1 then, otherwise, };',
+                b'match 1 { "x" then, otherwise, };',
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

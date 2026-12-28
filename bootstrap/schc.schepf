@@ -1346,7 +1346,8 @@ let parseNode = function(source: &GrowBuffer<Integer32>, mem: &Buffer,
             hold typeName: *Integer32 = 0;
             let fallback = armKind == TOKEN_OTHERWISE;
             hold negative: *Integer32 = 0;
-            if fallback || (!typeMatch && (armKind == TOKEN_TRUE || armKind == TOKEN_FALSE)) {
+            if fallback || (!typeMatch && (armKind == TOKEN_TRUE || armKind == TOKEN_FALSE
+                    || armKind == TOKEN_STRING_LITERAL)) {
                 typeName = advance(parser);
             } else if !typeMatch {
                 negative = accept(parser, &tokens, b'-');
@@ -1728,7 +1729,7 @@ let integerLiteral = function(source: &GrowBuffer<Integer32>,
 let matchDomainSize = function(source: &GrowBuffer<Integer32>, typeCode: Integer32, offset: Integer32): Integer32 {
     if typeCode == TOKEN_BOOLEAN { return 2; };
     if typeCode == TOKEN_BYTE { return 256; };
-    if typeCode == TOKEN_INTEGER32 { return 0; };
+    if typeCode == TOKEN_INTEGER32 || typeCode == TOKEN_STRING { return 0; };
     reject(&source, offset, ERROR_TYPE);
     return 0;
 };
@@ -1737,6 +1738,10 @@ let scalarMatchLabel = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         tokens: &GrowBuffer<Token>, arm: Integer32, typeCode: Integer32): Integer32 {
     let name = mem[arm + NODE_TOKEN];
     let kind = tokens[name].kind;
+    if typeCode == TOKEN_STRING {
+        if kind !== TOKEN_STRING_LITERAL { reject(&source, tokens[name].byteOffset, ERROR_TYPE); };
+        return name;
+    };
     if typeCode == TOKEN_BOOLEAN {
         if kind == TOKEN_TRUE { return 1; };
         if kind == TOKEN_FALSE { return 0; };
@@ -1750,6 +1755,26 @@ let scalarMatchLabel = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
     return value;
 };
 
+let sameStringLiteral = function(source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
+        left: Integer32, right: Integer32): Boolean {
+    hold first: *Integer32 = tokens[left].byteOffset + 1;
+    hold second: *Integer32 = tokens[right].byteOffset + 1;
+    let firstEnd = tokens[left].byteOffset + tokens[left].byteLength - 1;
+    let secondEnd = tokens[right].byteOffset + tokens[right].byteLength - 1;
+    while first < firstEnd && second < secondEnd {
+        if stringLiteralByte(&source, first) !== stringLiteralByte(&source, second) { return false; };
+        first = first + literalWidth(&source, first);
+        second = second + literalWidth(&source, second);
+    };
+    return first == firstEnd && second == secondEnd;
+};
+
+let sameMatchLabel = function(source: &GrowBuffer<Integer32>, tokens: &GrowBuffer<Token>,
+        left: Integer32, right: Integer32, typeCode: Integer32): Boolean {
+    if typeCode == TOKEN_STRING { return sameStringLiteral(&source, &tokens, left, right); };
+    return left == right;
+};
+
 let warnShadowedMatchArm = function(source: &GrowBuffer<Integer32>, offset: Integer32): Integer32 {
     diagnosticLocation(&source, offset);
     return diagnosticText(b": warning: unreachable match branch\n");
@@ -1759,7 +1784,8 @@ let shadowedScalarArm = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
         tokens: &GrowBuffer<Token>, first: Integer32, arm: Integer32, value: Integer32, typeCode: Integer32): Boolean {
     hold previous: *Integer32 = first;
     while previous !== arm {
-        if scalarMatchLabel(&mem, &source, &tokens, previous, typeCode) == value {
+        let prior = scalarMatchLabel(&mem, &source, &tokens, previous, typeCode);
+        if sameMatchLabel(&source, &tokens, prior, value, typeCode) {
             warnShadowedMatchArm(&source, tokens[mem[arm + NODE_TOKEN]].byteOffset);
             return true;
         };
@@ -3476,7 +3502,7 @@ let evaluate = function(mem: &Buffer, source: &GrowBuffer<Integer32>, codegen: &
                 let label = scalarMatchLabel(&mem, &source, &tokens, candidate, subject.typeCode);
                 if !shadowedScalarArm(&mem, &source, &tokens, second, candidate, label, subject.typeCode) {
                     covered = covered + 1;
-                    if subject.data == label { selectedValueArm = candidate; };
+                    if sameMatchLabel(&source, &tokens, subject.data, label, subject.typeCode) { selectedValueArm = candidate; };
                 };
                 candidate = mem[candidate + NODE_NEXT];
             };
@@ -3909,10 +3935,18 @@ let emitNode = function(mem: &Buffer, source: &GrowBuffer<Integer32>,
                         let yes = freshId(codegen);
                         next = freshId(codegen);
                         let equal = startInstruction(&mem, &output, codegen);
-                        appendBytes(&output, b"icmp eq i32 ");
-                        emitRegister(&output, subject.registerId);
-                        appendBytes(&output, b", ");
-                        emitNumber(&output, label);
+                        if subject.typeCode == TOKEN_STRING {
+                            appendBytes(&output, b"call i1 @sch.string.equal(ptr ");
+                            emitRegister(&output, subject.registerId);
+                            appendBytes(&output, b", ptr @.bytes.");
+                            emitNumber(&output, label);
+                            appendBytes(&output, b")");
+                        } else {
+                            appendBytes(&output, b"icmp eq i32 ");
+                            emitRegister(&output, subject.registerId);
+                            appendBytes(&output, b", ");
+                            emitNumber(&output, label);
+                        };
                         appendBytes(&output, b"\n  br i1 ");
                         emitRegister(&output, equal);
                         appendBytes(&output, b", label ");
@@ -6057,6 +6091,56 @@ let emitFunction = function(mem: &Buffer,
 };
 
 let emitRuntime = function(output: &GrowBuffer<Integer32>): Integer32 {
+    // String cells contain a scalar count followed by validated UTF-8 bytes.
+    appendBytes(&output, b"define internal i1 @sch.string.equal(ptr %left, ptr %right) {\n");
+    appendBytes(&output, b"entry:\n");
+    appendBytes(&output, b"  %left_count = load i32, ptr %left\n");
+    appendBytes(&output, b"  %right_count = load i32, ptr %right\n");
+    appendBytes(&output, b"  %same_count = icmp eq i32 %left_count, %right_count\n");
+    appendBytes(&output, b"  br i1 %same_count, label %scalar, label %different\n");
+    appendBytes(&output, b"scalar:\n");
+    appendBytes(&output, b"  %remaining = phi i32 [ %left_count, %entry ], [ %next_count, %advance ]\n");
+    appendBytes(&output, b"  %offset = phi i64 [ 1, %entry ], [ %next_offset, %advance ]\n");
+    appendBytes(&output, b"  %done = icmp eq i32 %remaining, 0\n");
+    appendBytes(&output, b"  br i1 %done, label %equal, label %head\n");
+    appendBytes(&output, b"head:\n");
+    appendBytes(&output, b"  %left_head_ptr = getelementptr i32, ptr %left, i64 %offset\n");
+    appendBytes(&output, b"  %right_head_ptr = getelementptr i32, ptr %right, i64 %offset\n");
+    appendBytes(&output, b"  %left_head = load i32, ptr %left_head_ptr\n");
+    appendBytes(&output, b"  %right_head = load i32, ptr %right_head_ptr\n");
+    appendBytes(&output, b"  %head_equal = icmp eq i32 %left_head, %right_head\n");
+    appendBytes(&output, b"  br i1 %head_equal, label %width, label %different\n");
+    appendBytes(&output, b"width:\n");
+    appendBytes(&output, b"  %ascii = icmp ult i32 %left_head, 128\n");
+    appendBytes(&output, b"  %two = icmp ult i32 %left_head, 224\n");
+    appendBytes(&output, b"  %three = icmp ult i32 %left_head, 240\n");
+    appendBytes(&output, b"  %wide = select i1 %three, i64 3, i64 4\n");
+    appendBytes(&output, b"  %non_ascii = select i1 %two, i64 2, i64 %wide\n");
+    appendBytes(&output, b"  %size = select i1 %ascii, i64 1, i64 %non_ascii\n");
+    appendBytes(&output, b"  %end = add i64 %offset, %size\n");
+    appendBytes(&output, b"  %first_tail = add i64 %offset, 1\n");
+    appendBytes(&output, b"  br label %tail\n");
+    appendBytes(&output, b"tail:\n");
+    appendBytes(&output, b"  %index = phi i64 [ %first_tail, %width ], [ %next_index, %compare ]\n");
+    appendBytes(&output, b"  %at_end = icmp eq i64 %index, %end\n");
+    appendBytes(&output, b"  br i1 %at_end, label %advance, label %compare\n");
+    appendBytes(&output, b"compare:\n");
+    appendBytes(&output, b"  %left_ptr = getelementptr i32, ptr %left, i64 %index\n");
+    appendBytes(&output, b"  %right_ptr = getelementptr i32, ptr %right, i64 %index\n");
+    appendBytes(&output, b"  %left_byte = load i32, ptr %left_ptr\n");
+    appendBytes(&output, b"  %right_byte = load i32, ptr %right_ptr\n");
+    appendBytes(&output, b"  %same_byte = icmp eq i32 %left_byte, %right_byte\n");
+    appendBytes(&output, b"  %next_index = add i64 %index, 1\n");
+    appendBytes(&output, b"  br i1 %same_byte, label %tail, label %different\n");
+    appendBytes(&output, b"advance:\n");
+    appendBytes(&output, b"  %next_count = sub i32 %remaining, 1\n");
+    appendBytes(&output, b"  %next_offset = add i64 %offset, %size\n");
+    appendBytes(&output, b"  br label %scalar\n");
+    appendBytes(&output, b"equal:\n");
+    appendBytes(&output, b"  ret i1 true\n");
+    appendBytes(&output, b"different:\n");
+    appendBytes(&output, b"  ret i1 false\n");
+    appendBytes(&output, b"}\n");
     appendBytes(&output, b"define internal i32 @sch.grow.append_bytes(ptr %owner, ptr %bytes) {\n  %start = call i32 @sch.grow.length(ptr %owner)\n  %length = load i32, ptr %bytes\n  %empty = icmp eq i32 %length, 0\n  br i1 %empty, label %done, label %copy\n");
     appendBytes(&output, b"copy:\n  %dest = call ptr @sch.grow.extend(ptr %owner, i32 %length)\n  %source = getelementptr inbounds i32, ptr %bytes, i32 1\n  %length64 = zext i32 %length to i64\n  %size = mul i64 %length64, 4\n");
     appendBytes(&output, b"  call void @llvm.memcpy.p0.p0.i64(ptr %dest, ptr %source, i64 %size, i1 false)\n  br label %done\ndone:\n  ret i32 %start\n}\n");

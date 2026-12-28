@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_15-string-value-match)에
+  따라 문자열 리터럴의 값 분기를 런타임과 컴파일 시점에 연결했다.
+  UTF-8 내용을 비교하며, 이스케이프 표기가 달라도 같은 내용을 가진
+  분기는 중복으로 처리한다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_14-scalar-match)에
   따라 값 분기의 검사 대상을 `Boolean`과 `Byte`로 넓혔다.
   전체 값을 명시한 경우에는 `otherwise` 없이 완전하며, 값 범위와
