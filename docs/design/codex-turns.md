@@ -22545,3 +22545,16 @@ Core 1 진행률을 알렸다.
 검증해 `core-1_30`으로 커밋하고 원격에 푸시했다. Core 1 진행률을 알렸다.
 
 </details>
+
+<a id="turn-core-1_31-named-while"></a>
+
+<details>
+<summary>201. 이름 있는 while과 반복 제어</summary>
+
+**사용자 발화** · 좋아! 계속 이어서 구현 커밋 푸시까지 해죠
+
+**최종 응답 요지** · 런타임의 이름 있는 `while`에 `break … to …`와
+`continue to …`를 연결해 검증했다. `core-1_31`로 커밋해 푸시했으며
+Core 1 진행률을 알렸다.
+
+</details>

@@ -1364,6 +1364,44 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
 
+    def test_core1_named_while_transfers_to_the_enclosing_loop(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "named-while.schepf"
+            program = directory / "named-while"
+            source.write_text("""
+                hold count = 0;
+                let outer = 42;
+                let result: Integer32 = while true named outer {
+                    count = count + 1;
+                    while true named inner {
+                        if count < 3 { continue to outer; };
+                        break outer to outer;
+                    };
+                };
+                let empty = while true named outer {
+                    while true { break to outer; };
+                };
+                printLine(result) handle quit 9;
+                printLine(count) handle quit 9;
+                printLine(empty) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program), b"42\n3\nnull\n")
+
+            for invalid in (
+                b"while true named outer { break to unknown; };",
+                b"while true named outer { while true named outer { break; }; break; };",
+                b"while true named first { break; }; while true { continue to first; };",
+                b"while true named outer { printLine(outer); break; };",
+            ):
+                with self.subTest(source=invalid):
+                    result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(b"error:", result.stderr)
+
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_31-named-while)에
+  따라 [이름 있는 반복 제어](syntax.md#이름을-지정하는-제어-이동)의
+  런타임 `while` 범위를 구현했다. 이름은 감싸는 반복에서 찾으며
+  변수 이름과 별개로 처리한다. 컴파일 시점의 이름 있는 반복은 후속 범위다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_30-while-values)에
   따라 [값을 내는 반복문](syntax.md#값을-내는-반복문)의 초기 범위로
   `while`의 값 있는 `break`와 정상 종료를 구현했다. 중첩 시
