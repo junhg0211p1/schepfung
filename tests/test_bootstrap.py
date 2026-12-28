@@ -1065,11 +1065,39 @@ class BootstrapTests(unittest.TestCase):
                              b"true\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\n")
             self.assertEqual(self.run_checked(program, input=b"\xff\n"),
                              b"true\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\n")
-            for invalid in (b'let tag = getType(42);', b'getType(inputLine()) is String;'):
+            for invalid in (b'getType(42) + 1;', b'getType(inputLine()) is String;'):
                 with self.subTest(source=invalid):
                     result = subprocess.run([compiler], input=invalid, capture_output=True, timeout=30)
                     self.assertEqual((result.returncode, result.stdout), (1, b""))
                     self.assertIn(b"error:", result.stderr)
+
+    def test_core1_get_type_values_can_be_stored_and_compared(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            compiler = directory / "schc"
+            self.link_bootstrap(compiler)
+            source = directory / "stored-type.schepf"
+            program = directory / "stored-type"
+            source.write_text("""
+                let text: String | Null = inputLine() handle;
+                let original = getType(text);
+                let stringType = getType("");
+                let nullType = getType(null);
+                hold current = original;
+                printLine(current == stringType) handle quit 9;
+                printLine(current !== nullType) handle quit 9;
+                printLine(current is String | Null) handle quit 9;
+                current = nullType;
+                printLine(current === getType(null)) handle quit 9;
+                printLine(current !=== original) handle quit 9;
+                printLine(compile (getType(42) == getType(7))) handle quit 9;
+                printLine(compile (getType(42) !== getType(true))) handle quit 9;
+            """)
+            self.run_checked(compiler, "-o", program, source)
+            self.assertEqual(self.run_checked(program, input=b"text\n"),
+                             b"true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n")
+            self.assertEqual(self.run_checked(program, input=b"\xff\n"),
+                             b"false\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n")
 
     def test_file_open_reads_and_closes_in_reverse_order(self):
         with tempfile.TemporaryDirectory() as temp:

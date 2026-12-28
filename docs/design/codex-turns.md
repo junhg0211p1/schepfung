@@ -22442,3 +22442,16 @@ Core 1 진행률을 알렸다.
 커밋해 푸시했으며 Core 1 진행률을 알렸다.
 
 </details>
+
+<a id="turn-core-1_23-stored-type-values"></a>
+
+<details>
+<summary>193. getType 타입 값 저장과 동등성 비교</summary>
+
+**사용자 발화** · 좋아! 계속 이어서 구현 커밋 푸시까지 해죠
+
+**최종 응답 요지** · `getType` 결과를 바인딩에 저장하고 비교하는
+경로를 검증해 `core-1_23`으로 커밋하고 푸시했다. Core 1 진행률을
+알렸다.
+
+</details>

@@ -1835,6 +1835,11 @@ IEEE `remainder(9, 10)`의 동작을 확인하며 사용자는
 
 ## Core 1 출력과 제어 흐름 및 연산자
 
+- [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_23-stored-type-values)에
+  따라 `getType`의 타입 값을 추론한 바인딩에 저장하고 대입하거나
+  다른 타입 값과 동등성을 비교할 수 있게 했다. 저장 후에도 타입 관계
+  검사인 `is`·`!is`를 쓸 수 있다.
+
 - [후속 구현과 푸시 요청](codex-turns.md#turn-core-1_22-actual-type-test)에
   따라 `getType(값) is 타입`에서 현재 합집합 구성 타입과 클래스가
   구현한 인터페이스를 검사하도록 했다. 일반 값의 타입 검사는 기존
